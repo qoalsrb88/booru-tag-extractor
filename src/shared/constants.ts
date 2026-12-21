@@ -3,6 +3,7 @@ import type {
   ExtractionPresetMeta,
   FormatSettings,
   ModelPreset,
+  SemanticLayoutSectionId,
   SemanticMainCategory,
   TagCategory,
 } from './types';
@@ -25,6 +26,102 @@ export const CATEGORY_LABELS: Record<TagCategory, string> = {
   general: 'General',
   meta: 'Meta',
   rating: 'Rating',
+};
+
+export const CATEGORY_COLORS: Record<TagCategory, string> = {
+  artist: '#f87171',
+  copyright: '#c084fc',
+  character: '#4ade80',
+  general: '#60a5fa',
+  meta: '#fbbf24',
+  rating: '#cbd5e1',
+};
+
+export const CATEGORY_RGB: Record<TagCategory, string> = {
+  artist: '248, 113, 113',
+  copyright: '192, 132, 252',
+  character: '74, 222, 128',
+  general: '96, 165, 250',
+  meta: '251, 191, 36',
+  rating: '203, 213, 225',
+};
+
+/** TagOrganizer 기본 레이아웃(layouts.default.sections) 출력·줄바꿈 순서 */
+export const SEMANTIC_LAYOUT_SECTION_ORDER: readonly SemanticLayoutSectionId[] = [
+  'count',
+  'character',
+  'style',
+  'composition',
+  'gaze',
+  'action',
+  'clothes',
+  'body',
+  'expression',
+  'eyes',
+  'hair',
+  'object',
+  'effect',
+  'background',
+  'meta',
+  'rest',
+] as const;
+
+export const SEMANTIC_LAYOUT_SECTION_LABELS: Record<SemanticLayoutSectionId, string> = {
+  count: '인원',
+  character: '캐릭터 · 종족 · 작품',
+  style: '스타일 · 작가',
+  composition: '구도',
+  gaze: '시선',
+  action: '행동',
+  clothes: '의상',
+  body: '신체',
+  expression: '표정',
+  eyes: '눈',
+  hair: '머리카락 · 머리장식',
+  object: '사물 · 소품',
+  effect: '이펙트',
+  background: '배경',
+  meta: '메타 · 텍스트',
+  rest: '미분류',
+};
+
+/** TagOrganizer 기본 색을 바탕으로 자주 인접하는 세부 섹션(의상/신체/눈/머리카락, 시선/행동/표정 등)을 구별하는 팔레트 */
+export const SEMANTIC_LAYOUT_SECTION_COLORS: Record<SemanticLayoutSectionId, string> = {
+  count: '#ef4444',
+  character: '#f59e0b',
+  style: '#a855f7',
+  composition: '#0ea5e9',
+  gaze: '#06b6d4',
+  action: '#3b82f6',
+  clothes: '#14b8a6',
+  body: '#22c55e',
+  expression: '#ec4899',
+  eyes: '#38bdf8',
+  hair: '#84cc16',
+  object: '#f97316',
+  effect: '#d946ef',
+  background: '#10b981',
+  meta: '#94a3b8',
+  rest: '#9ca3af',
+};
+
+export const SEMANTIC_LAYOUT_SECTION_RGB: Record<SemanticLayoutSectionId, string> = {
+  count: '239, 68, 68',
+  character: '245, 158, 11',
+  style: '168, 85, 247',
+  composition: '14, 165, 233',
+  gaze: '6, 182, 212',
+  action: '59, 130, 246',
+  clothes: '20, 184, 166',
+  body: '34, 197, 94',
+  expression: '236, 72, 153',
+  eyes: '56, 189, 248',
+  hair: '132, 204, 22',
+  object: '249, 115, 22',
+  effect: '217, 70, 239',
+  background: '16, 185, 129',
+  meta: '148, 163, 184',
+  rest: '156, 163, 175',
 };
 
 export const EXTRACTION_PRESETS: readonly ExtractionPresetMeta[] = [
@@ -160,6 +257,8 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   extractionPreset: 'character-design',
   includeDesignProps: false,
   separator: 'comma',
+  trailingComma: true,
+  lineBreakByCategory: true,
   replaceUnderscores: true,
   escapeParens: false,
   generalThreshold: 0.35,
@@ -178,6 +277,7 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   preferredBackend: 'auto',
   previewHeight: PREVIEW_HEIGHT_DEFAULT,
   showPageQuickCopy: true,
+  imageContextMenuMode: 'quick-copy',
 };
 
 /** 밑줄을 공백으로 변환하면 안 되는 카오모지 태그 집합 (WD14/Danbooru 표준) */

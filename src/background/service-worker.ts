@@ -12,6 +12,8 @@ import type {
 } from '../shared/messages';
 import {
   buildContextMenuQuickCopyTitle,
+  buildContextMenuSpecs,
+  CONTEXT_MENU_IDS,
   executeContextQuickCopy,
 } from '../shared/quick-copy-runner';
 import {
@@ -28,9 +30,9 @@ import type {
   ScannedImage,
 } from '../shared/types';
 
-const MENU_QUICK_COPY_IMAGE = 'booru-tagger-quick-copy-image';
-const MENU_TAG_IMAGE = 'booru-tagger-extract-image';
-const MENU_SCAN_PAGE = 'booru-tagger-scan-page';
+const MENU_QUICK_COPY_IMAGE = CONTEXT_MENU_IDS.QUICK_COPY_IMAGE;
+const MENU_TAG_IMAGE = CONTEXT_MENU_IDS.TAG_IMAGE;
+const MENU_SCAN_PAGE = CONTEXT_MENU_IDS.SCAN_PAGE;
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
 
 const REFERER_RULE_SPECS = [
@@ -88,28 +90,21 @@ let menuUpdateChain: Promise<void> = Promise.resolve();
 let creatingOffscreenPromise: Promise<void> | null = null;
 let quickCopySeq = 0;
 
-function registerContextMenus(): void {
+function registerContextMenus(settingsOverride?: FormatSettings): void {
   menuUpdateChain = menuUpdateChain
     .then(async () => {
-      const settings = await loadSettings().catch(() => mergeSettings(undefined));
-      const quickCopyTitle = buildContextMenuQuickCopyTitle(settings);
+      const settings =
+        settingsOverride ?? (await loadSettings().catch(() => mergeSettings(undefined)));
+      const specs = buildContextMenuSpecs(settings);
       await new Promise<void>((resolve) => {
         chrome.contextMenus.removeAll(() => {
-          chrome.contextMenus.create({
-            id: MENU_QUICK_COPY_IMAGE,
-            title: quickCopyTitle,
-            contexts: ['image'],
-          });
-          chrome.contextMenus.create({
-            id: MENU_TAG_IMAGE,
-            title: '사이드 패널에서 상세 추출',
-            contexts: ['image'],
-          });
-          chrome.contextMenus.create({
-            id: MENU_SCAN_PAGE,
-            title: '이 페이지 이미지 스캔',
-            contexts: ['page'],
-          });
+          for (const spec of specs) {
+            chrome.contextMenus.create({
+              id: spec.id,
+              title: spec.title,
+              contexts: spec.contexts,
+            });
+          }
           resolve();
         });
       });
@@ -120,13 +115,14 @@ function registerContextMenus(): void {
 }
 
 function updateQuickCopyMenuTitle(settings: FormatSettings): void {
+  if (settings.imageContextMenuMode === 'sidepanel') return;
   const title = buildContextMenuQuickCopyTitle(settings);
   menuUpdateChain = menuUpdateChain
     .then(async () => {
       try {
         await chrome.contextMenus.update(MENU_QUICK_COPY_IMAGE, { title });
       } catch {
-        registerContextMenus();
+        registerContextMenus(settings);
       }
     })
     .catch(() => {});
@@ -146,8 +142,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
   const change = changes[STORAGE_KEYS.SETTINGS];
   if (!change) return;
+  const prev = mergeSettings(change.oldValue as Partial<FormatSettings> | undefined);
   const next = mergeSettings(change.newValue as Partial<FormatSettings> | undefined);
-  updateQuickCopyMenuTitle(next);
+  if (prev.imageContextMenuMode !== next.imageContextMenuMode) {
+    registerContextMenus(next);
+  } else {
+    updateQuickCopyMenuTitle(next);
+  }
 });
 
 async function hasOffscreenDocument(): Promise<boolean> {

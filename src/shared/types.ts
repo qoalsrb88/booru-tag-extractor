@@ -30,6 +30,25 @@ export type SemanticMainCategory =
   | 'etc'
   | 'unknown';
 
+/** TagOrganizer 기본 레이아웃(layouts.default.sections) 기준 세부 섹션 ID */
+export type SemanticLayoutSectionId =
+  | 'count'
+  | 'character'
+  | 'style'
+  | 'composition'
+  | 'gaze'
+  | 'action'
+  | 'clothes'
+  | 'body'
+  | 'expression'
+  | 'eyes'
+  | 'hair'
+  | 'object'
+  | 'effect'
+  | 'background'
+  | 'meta'
+  | 'rest';
+
 export interface TagSemanticInfo {
   /** TagOrganizer primary 분류 (예: body/hair, clothes/top, subject/species, etc, unknown) */
   primary: string;
@@ -93,6 +112,9 @@ export type PreprocessProfile =
 
 export type ExecutionBackend = 'auto' | 'webgpu' | 'wasm';
 
+/** 이미지 우클릭 컨텍스트 메뉴 구성 (Chrome은 항목 1개일 때만 1뎁스 직통, 2개 이상이면 서브메뉴) */
+export type ImageContextMenuMode = 'quick-copy' | 'sidepanel' | 'both';
+
 export interface ModelPreset {
   id: string;
   label: string;
@@ -132,6 +154,10 @@ export interface FormatSettings {
   /** '캐릭터 디자인' 프리셋에서 무기·소품(object/weapon, object/prop) 추가 포함 여부 */
   includeDesignProps: boolean;
   separator: 'comma' | 'space';
+  /** 쉼표 구분 사용 시 최종 프롬프트 끝에 쉼표(,) 추가 여부 (기본값: true) */
+  trailingComma: boolean;
+  /** 카테고리(세부 섹션)별 줄바꿈 출력 여부 (기본값: true) */
+  lineBreakByCategory: boolean;
   replaceUnderscores: boolean;
   /** 괄호 이스케이프: false = NAI 기본, true = 로컬(SDXL/ILXL/Anima 등) */
   escapeParens: boolean;
@@ -146,6 +172,8 @@ export interface FormatSettings {
   previewHeight: number;
   /** Booru 웹사이트 내 퀵 복사 버튼 표시 여부 */
   showPageQuickCopy: boolean;
+  /** 이미지 우클릭 컨텍스트 메뉴 모드 (기본값: 'quick-copy' 1뎁스 직통) */
+  imageContextMenuMode: ImageContextMenuMode;
 }
 
 export interface PendingAction {

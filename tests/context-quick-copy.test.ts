@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import {
   buildContextMenuQuickCopyTitle,
+  buildContextMenuSpecs,
+  CONTEXT_MENU_IDS,
   executeContextQuickCopy,
   isSameBooruPostImageUrl,
   type ContextQuickCopyDeps,
@@ -75,6 +77,37 @@ describe('우클릭 컨텍스트 메뉴 태그 바로 복사 (스마트 하이�
     );
   });
 
+  it('이미지 우클릭 컨텍스트 메뉴 모드별로 1뎁스(1항목) 또는 서브메뉴(2항목) 구성을 정확히 생성한다', () => {
+    expect(DEFAULT_SETTINGS.imageContextMenuMode).toBe('quick-copy');
+
+    const quickOnly = buildContextMenuSpecs({
+      extractionPreset: 'character-design',
+      imageContextMenuMode: 'quick-copy',
+    });
+    expect(quickOnly.filter((m) => m.contexts.includes('image')).map((m) => m.id)).toEqual([
+      CONTEXT_MENU_IDS.QUICK_COPY_IMAGE,
+    ]);
+    expect(quickOnly.find((m) => m.id === CONTEXT_MENU_IDS.SCAN_PAGE)?.contexts).toEqual(['page']);
+
+    const panelOnly = buildContextMenuSpecs({
+      extractionPreset: 'full-scene',
+      imageContextMenuMode: 'sidepanel',
+    });
+    expect(panelOnly.filter((m) => m.contexts.includes('image')).map((m) => m.id)).toEqual([
+      CONTEXT_MENU_IDS.TAG_IMAGE,
+    ]);
+
+    const both = buildContextMenuSpecs({
+      extractionPreset: 'pose-composition',
+      imageContextMenuMode: 'both',
+    });
+    expect(both.filter((m) => m.contexts.includes('image')).map((m) => m.id)).toEqual([
+      CONTEXT_MENU_IDS.QUICK_COPY_IMAGE,
+      CONTEXT_MENU_IDS.TAG_IMAGE,
+    ]);
+    expect(both[0].title).toBe('태그 바로 복사 (포즈 · 구도)');
+  });
+
   it('Booru 포스트 메인/프리뷰 이미지 URL 일치 여부를 안전하게 판별한다', () => {
     const booru = {
       imageUrl: 'https://cdn.donmai.us/original/ab/cd/sample_123.png',
@@ -114,7 +147,9 @@ describe('우클릭 컨텍스트 메뉴 태그 바로 복사 (스마트 하이�
     expect(outcome.ok).toBe(true);
     expect(outcome.origin).toBe('offscreen-ai');
     expect(outcome.copiedCount).toBe(4);
-    expect(copied).toEqual(['cat girl, long hair, school uniform, e.g.o (project moon)']);
+    expect(copied).toEqual([
+      'cat girl,\nschool uniform, e.g.o (project moon),\nlong hair,',
+    ]);
     expect(outcome.toastText).toBe('✓ 4개 태그 복사됨 · 캐릭터 디자인 (WEBGPU 185ms)');
     expect(inferPanel).toHaveBeenCalledTimes(1);
     expect(inferOffscreen).toHaveBeenCalledTimes(1);
@@ -150,7 +185,7 @@ describe('우클릭 컨텍스트 메뉴 태그 바로 복사 (스마트 하이�
     expect(outcome.origin).toBe('sidepanel-ai');
     expect(inferOffscreen).not.toHaveBeenCalled();
     expect(copied).toEqual([
-      'cat girl, long hair, school uniform, e.g.o \\(project moon\\), sword',
+      'cat girl,\nschool uniform, e.g.o \\(project moon\\),\nlong hair,\nsword,',
     ]);
     expect(outcome.toastText).toContain('WEBGPU 92ms');
   });
@@ -192,7 +227,7 @@ describe('우클릭 컨텍스트 메뉴 태그 바로 복사 (스마트 하이�
     expect(outcome.origin).toBe('booru');
     expect(fetchMock).not.toHaveBeenCalled();
     expect(inferOffscreen).not.toHaveBeenCalled();
-    expect(copied).toEqual(['long hair, school uniform']);
+    expect(copied).toEqual(['school uniform,\nlong hair,']);
     expect(outcome.toastText).toBe('✓ 2개 태그 복사됨 · 캐릭터 디자인 (원본)');
   });
 

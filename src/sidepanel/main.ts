@@ -9,16 +9,19 @@ import {
 } from '../ai/model-store';
 import { InferenceWorkerClient } from '../ai/worker-client';
 import {
+  CATEGORY_COLORS,
   CATEGORY_LABELS,
   CATEGORY_ORDER,
+  CATEGORY_RGB,
   DEFAULT_SETTINGS,
   EXTRACTION_PRESETS,
   MODEL_PRESETS,
   PREVIEW_HEIGHT_DEFAULT,
   RELEASES_PAGE_URL,
-  SEMANTIC_GROUP_COLORS,
-  SEMANTIC_GROUP_LABELS,
-  SEMANTIC_GROUP_ORDER,
+  SEMANTIC_LAYOUT_SECTION_COLORS,
+  SEMANTIC_LAYOUT_SECTION_LABELS,
+  SEMANTIC_LAYOUT_SECTION_ORDER,
+  SEMANTIC_LAYOUT_SECTION_RGB,
 } from '../shared/constants';
 import type {
   ClassifyTagsResponse,
@@ -36,6 +39,7 @@ import {
   lookupClassification,
   matchesExtractionPreset,
   resolveSemanticForPreset,
+  resolveSemanticLayoutSection,
   sortTagsBySemanticOrder,
 } from '../shared/presets';
 import { clampPreviewHeight, loadSettings, saveSettings } from '../shared/storage';
@@ -47,39 +51,32 @@ import {
 } from '../shared/update-check';
 import {
   buildBlacklistSet,
+  buildCopyGroups,
   buildCopyText,
   compareBooruAndAiTags,
-  filterTagsForCopy,
   formatSingleTag,
   normalizeTagName,
   parseBlacklistInput,
   selectDisplayTags,
+  type CopyOutputGroup,
 } from '../shared/tag-format';
 import type {
   BooruExtractResult,
   ExecutionBackend,
   ExtractionPresetId,
   FormatSettings,
+  ImageContextMenuMode,
   LoadedModelInfo,
   PendingAction,
   PreprocessProfile,
   ScannedImage,
-  SemanticMainCategory,
+  SemanticLayoutSectionId,
   TagCategory,
   TagItem,
 } from '../shared/types';
 
 type ActiveTabName = 'tags' | 'scan' | 'model';
 type CompareViewMode = 'booru' | 'ai' | 'compare' | 'union';
-
-const CATEGORY_COLORS: Record<TagCategory, string> = {
-  artist: '#f87171',
-  copyright: '#c084fc',
-  character: '#4ade80',
-  general: '#60a5fa',
-  meta: '#fbbf24',
-  rating: '#cbd5e1',
-};
 
 const SITE_LABELS: Record<string, string> = {
   danbooru: 'Danbooru',
@@ -194,17 +191,22 @@ const dom = {
   btnSyntaxLocal: el<HTMLButtonElement>('btn-syntax-local'),
   wrapDesignProps: el<HTMLLabelElement>('wrap-design-props'),
   optDesignProps: el<HTMLInputElement>('opt-design-props'),
+  wrapLineBreak: el<HTMLLabelElement>('wrap-line-break'),
+  optLineBreak: el<HTMLInputElement>('opt-line-break'),
   optComma: el<HTMLInputElement>('opt-comma'),
+  wrapTrailingComma: el<HTMLLabelElement>('wrap-trailing-comma'),
+  optTrailingComma: el<HTMLInputElement>('opt-trailing-comma'),
   optUnderscore: el<HTMLInputElement>('opt-underscore'),
   btnResetToggles: el<HTMLButtonElement>('btn-reset-toggles'),
 
   tagGroups: el<HTMLElement>('tag-groups'),
   copyBoxCard: el<HTMLElement>('copy-box-card'),
-  copyPreview: el<HTMLTextAreaElement>('copy-preview'),
+  copyPreview: el<HTMLDivElement>('copy-preview'),
   copyResizeHandle: el<HTMLDivElement>('copy-resize-handle'),
   copyCount: el<HTMLSpanElement>('copy-count'),
   btnCopy: el<HTMLButtonElement>('btn-copy'),
   optPageQuickCopy: el<HTMLInputElement>('opt-page-quick-copy'),
+  selectContextMenuMode: el<HTMLSelectElement>('select-context-menu-mode'),
 
   scanSubtitle: el<HTMLParagraphElement>('scan-subtitle'),
   btnDoScan: el<HTMLButtonElement>('btn-do-scan'),
@@ -399,6 +401,8 @@ function syncPresetControlsUi(): void {
   dom.wrapDesignProps.classList.toggle('is-hidden', !isDesign);
   dom.optDesignProps.checked = state.settings.includeDesignProps;
   dom.wrapDesignProps.classList.toggle('is-checked', state.settings.includeDesignProps);
+  dom.optLineBreak.checked = state.settings.lineBreakByCategory;
+  dom.wrapLineBreak.classList.toggle('is-checked', state.settings.lineBreakByCategory);
   dom.btnSyntaxNai.classList.toggle('is-active', !state.settings.escapeParens);
   dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
 }
@@ -577,7 +581,7 @@ function createTagChipElement(
     isDisabled: boolean;
     isExcludedByPreset: boolean;
     isOverrideInclude: boolean;
-    borderColor?: string;
+    chipRgb?: string;
   },
 ): HTMLDivElement {
   const norm = normalizeTagName(tag.name);
@@ -588,9 +592,7 @@ function createTagChipElement(
   if (opts.isOverrideInclude) classes.push('is-override');
   chip.className = classes.join(' ');
   chip.dataset.cat = tag.category;
-  if (opts.borderColor) {
-    chip.style.borderLeft = `3px solid ${opts.borderColor}`;
-  }
+  chip.style.setProperty('--chip-rgb', opts.chipRgb ?? CATEGORY_RGB[tag.category]);
 
   chip.title = opts.isBlacklisted
     ? '블랙리스트로 제외됨 (모델·설정 탭에서 해제 가능)'
@@ -664,6 +666,66 @@ function createTagChipElement(
   return chip;
 }
 
+function renderCopyPreview(
+  groups: readonly CopyOutputGroup[],
+  placeholderText: string,
+): void {
+  dom.copyPreview.replaceChildren();
+  if (groups.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'copy-preview-placeholder';
+    empty.textContent = placeholderText;
+    dom.copyPreview.appendChild(empty);
+    return;
+  }
+
+  const isComma = state.settings.separator === 'comma';
+  const tagJoiner = isComma ? ', ' : ' ';
+  const trailing = isComma && state.settings.trailingComma ? ',' : '';
+
+  if (state.settings.lineBreakByCategory) {
+    groups.forEach((group, idx) => {
+      const isLast = idx === groups.length - 1;
+      const suffix = !isLast ? (isComma ? ',' : '') : trailing;
+      const row = document.createElement('div');
+      row.className = 'preview-row';
+
+      const seg = document.createElement('span');
+      seg.className = 'preview-seg';
+      seg.style.setProperty('--grp-rgb', group.rgb);
+      seg.title = `${group.label} (${group.formattedTags.length}개)`;
+      seg.textContent = `${group.formattedTags.join(tagJoiner)}${suffix}`;
+
+      row.appendChild(seg);
+      dom.copyPreview.appendChild(row);
+    });
+    return;
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'preview-inline-wrap';
+  groups.forEach((group, idx) => {
+    const isLast = idx === groups.length - 1;
+    const seg = document.createElement('span');
+    seg.className = 'preview-seg';
+    seg.style.setProperty('--grp-rgb', group.rgb);
+    seg.title = `${group.label} (${group.formattedTags.length}개)`;
+    seg.textContent =
+      isLast && trailing
+        ? `${group.formattedTags.join(tagJoiner)}${trailing}`
+        : group.formattedTags.join(tagJoiner);
+    wrap.appendChild(seg);
+
+    if (!isLast) {
+      const sep = document.createElement('span');
+      sep.className = 'preview-sep';
+      sep.textContent = tagJoiner;
+      wrap.appendChild(sep);
+    }
+  });
+  dom.copyPreview.appendChild(wrap);
+}
+
 function renderTagsAndFooter(): void {
   syncPackFallbackBanner();
   const activeTags = getActiveTagList();
@@ -691,8 +753,8 @@ function renderTagsAndFooter(): void {
     const isCompareMode =
       Boolean(state.booruResult && state.aiRawTags) && state.compareView === 'compare';
 
-    const includedByGroup = new Map<SemanticMainCategory, TagItem[]>();
-    for (const g of SEMANTIC_GROUP_ORDER) includedByGroup.set(g, []);
+    const includedBySection = new Map<SemanticLayoutSectionId, TagItem[]>();
+    for (const sec of SEMANTIC_LAYOUT_SECTION_ORDER) includedBySection.set(sec, []);
     const excludedTags: TagItem[] = [];
 
     for (const tag of activeTags) {
@@ -704,15 +766,16 @@ function renderTagsAndFooter(): void {
       const isOverrideInclude = state.includedOverrides.has(norm);
 
       if (passesPreset || isOverrideInclude) {
-        includedByGroup.get(semantic.main)?.push(tag);
+        const sec = resolveSemanticLayoutSection(semantic.primary);
+        includedBySection.get(sec)?.push(tag);
       } else {
         excludedTags.push(tag);
       }
     }
 
     let renderedIncludedCount = 0;
-    for (const group of SEMANTIC_GROUP_ORDER) {
-      const rawList = includedByGroup.get(group) ?? [];
+    for (const sectionId of SEMANTIC_LAYOUT_SECTION_ORDER) {
+      const rawList = includedBySection.get(sectionId) ?? [];
       if (rawList.length === 0) continue;
       const list = sortTagsBySemanticOrder(rawList, state.classifications, normalizeTagName);
       renderedIncludedCount += list.length;
@@ -723,9 +786,9 @@ function renderTagsAndFooter(): void {
 
       const dot = document.createElement('span');
       dot.className = 'cat-dot';
-      dot.style.background = SEMANTIC_GROUP_COLORS[group];
+      dot.style.background = SEMANTIC_LAYOUT_SECTION_COLORS[sectionId];
       const titleText = document.createElement('span');
-      titleText.textContent = `${SEMANTIC_GROUP_LABELS[group]} (${list.length})`;
+      titleText.textContent = `${SEMANTIC_LAYOUT_SECTION_LABELS[sectionId]} (${list.length})`;
       heading.append(dot, titleText);
 
       const chipList = document.createElement('div');
@@ -749,7 +812,7 @@ function renderTagsAndFooter(): void {
             isDisabled,
             isExcludedByPreset: false,
             isOverrideInclude,
-            borderColor: SEMANTIC_GROUP_COLORS[group],
+            chipRgb: SEMANTIC_LAYOUT_SECTION_RGB[sectionId],
           }),
         );
       }
@@ -794,6 +857,7 @@ function renderTagsAndFooter(): void {
         const semantic =
           lookupClassification(state.classifications, tag.category, norm) ??
           fallbackClassifyTag(tag.category);
+        const sec = resolveSemanticLayoutSection(semantic.primary);
         const isBlacklisted = blacklistSet.has(norm);
         chipList.appendChild(
           createTagChipElement(tag, {
@@ -802,7 +866,7 @@ function renderTagsAndFooter(): void {
             isDisabled: isBlacklisted,
             isExcludedByPreset: true,
             isOverrideInclude: false,
-            borderColor: SEMANTIC_GROUP_COLORS[semantic.main],
+            chipRgb: SEMANTIC_LAYOUT_SECTION_RGB[sec],
           }),
         );
       }
@@ -854,6 +918,7 @@ function renderTagsAndFooter(): void {
             isDisabled,
             isExcludedByPreset: false,
             isOverrideInclude: false,
+            chipRgb: CATEGORY_RGB[tag.category],
           }),
         );
       }
@@ -865,25 +930,23 @@ function renderTagsAndFooter(): void {
 
   if (waitingForClassification) {
     dom.copyCount.textContent = '분류 중…';
-    dom.copyPreview.value = '';
-    dom.copyPreview.placeholder = 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...';
+    renderCopyPreview([], 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...');
     dom.copyBoxCard.classList.remove('has-tags');
     dom.btnCopy.disabled = true;
     return;
   }
 
-  dom.copyPreview.placeholder = '복사할 태그가 없습니다.';
   const filterOpts = {
     classifications: packAvailable ? state.classifications : undefined,
     packAvailable,
     includedNames: state.includedOverrides,
   };
-  const copyTags = filterTagsForCopy(activeTags, state.settings, state.disabledTags, filterOpts);
-  const copyText = buildCopyText(activeTags, state.settings, state.disabledTags, filterOpts);
-  dom.copyCount.textContent = `${copyTags.length}개 선택`;
-  dom.copyPreview.value = copyText;
-  dom.copyBoxCard.classList.toggle('has-tags', copyTags.length > 0);
-  dom.btnCopy.disabled = copyTags.length === 0;
+  const copyGroups = buildCopyGroups(activeTags, state.settings, state.disabledTags, filterOpts);
+  const totalSelected = copyGroups.reduce((sum, g) => sum + g.tags.length, 0);
+  dom.copyCount.textContent = `${totalSelected}개 선택`;
+  renderCopyPreview(copyGroups, '복사할 태그가 없습니다.');
+  dom.copyBoxCard.classList.toggle('has-tags', totalSelected > 0);
+  dom.btnCopy.disabled = totalSelected === 0;
 }
 
 function applyPreviewHeight(heightPx: number): void {
@@ -896,9 +959,14 @@ function syncSettingsControls(): void {
   dom.valGeneral.textContent = state.settings.generalThreshold.toFixed(2);
   dom.sliderCharacter.value = String(state.settings.characterThreshold);
   dom.valCharacter.textContent = state.settings.characterThreshold.toFixed(2);
-  dom.optComma.checked = state.settings.separator === 'comma';
+  const isComma = state.settings.separator === 'comma';
+  dom.optComma.checked = isComma;
+  dom.optTrailingComma.checked = state.settings.trailingComma;
+  dom.optTrailingComma.disabled = !isComma;
+  dom.wrapTrailingComma.classList.toggle('is-disabled', !isComma);
   dom.optUnderscore.checked = state.settings.replaceUnderscores;
   dom.optPageQuickCopy.checked = state.settings.showPageQuickCopy;
+  dom.selectContextMenuMode.value = state.settings.imageContextMenuMode;
   applyPreviewHeight(state.settings.previewHeight);
   dom.selectBackend.value = state.settings.preferredBackend;
   dom.selectCustomPreprocess.value = state.settings.customPreprocess;
@@ -1603,8 +1671,26 @@ function bindEvents(): void {
         : '캐릭터 디자인에서 무기·소품 태그를 제외합니다.',
     );
   });
+  dom.optLineBreak.addEventListener('change', () => {
+    state.settings.lineBreakByCategory = dom.optLineBreak.checked;
+    void saveSettings(state.settings);
+    syncPresetControlsUi();
+    renderTagsAndFooter();
+    showToast(
+      state.settings.lineBreakByCategory
+        ? '카테고리별로 줄바꿈해 출력합니다.'
+        : '태그를 한 줄로 이어서 출력합니다.',
+    );
+  });
   dom.optComma.addEventListener('change', () => {
     state.settings.separator = dom.optComma.checked ? 'comma' : 'space';
+    dom.optTrailingComma.disabled = !dom.optComma.checked;
+    dom.wrapTrailingComma.classList.toggle('is-disabled', !dom.optComma.checked);
+    void saveSettings(state.settings);
+    renderTagsAndFooter();
+  });
+  dom.optTrailingComma.addEventListener('change', () => {
+    state.settings.trailingComma = dom.optTrailingComma.checked;
     void saveSettings(state.settings);
     renderTagsAndFooter();
   });
@@ -1697,6 +1783,18 @@ function bindEvents(): void {
         ? 'Booru 페이지 퀵 복사 버튼을 표시합니다.'
         : 'Booru 페이지 퀵 복사 버튼을 숨깁니다.',
     );
+  });
+
+  dom.selectContextMenuMode.addEventListener('change', () => {
+    state.settings.imageContextMenuMode = dom.selectContextMenuMode.value as ImageContextMenuMode;
+    void saveSettings(state.settings);
+    const label =
+      state.settings.imageContextMenuMode === 'quick-copy'
+        ? '우클릭 1뎁스: 태그 바로 복사만 표시'
+        : state.settings.imageContextMenuMode === 'sidepanel'
+          ? '우클릭 1뎁스: 사이드 패널 상세 추출만 표시'
+          : '우클릭 하위 메뉴: 두 항목 모두 표시';
+    showToast(label);
   });
 
   dom.selectPreset.addEventListener('change', () => {

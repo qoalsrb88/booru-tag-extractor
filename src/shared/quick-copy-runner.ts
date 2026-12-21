@@ -91,8 +91,53 @@ export function isSameBooruPostImageUrl(
   return candidates.some((cand) => sameOriginAndFilename(srcUrl, cand));
 }
 
+export const CONTEXT_MENU_IDS = {
+  QUICK_COPY_IMAGE: 'booru-tagger-quick-copy-image',
+  TAG_IMAGE: 'booru-tagger-extract-image',
+  SCAN_PAGE: 'booru-tagger-scan-page',
+} as const;
+
+export interface ContextMenuSpec {
+  id: string;
+  title: string;
+  contexts: ['image' | 'page', ...('image' | 'page')[]];
+}
+
 export function buildContextMenuQuickCopyTitle(settings: Pick<FormatSettings, 'extractionPreset'>): string {
   return `태그 바로 복사 (${getPresetLabel(settings.extractionPreset)})`;
+}
+
+/**
+ * 현재 설정에 따라 등록할 우클릭 컨텍스트 메뉴 항목 목록을 생성한다.
+ * - Chrome은 같은 컨텍스트('image')에 1개만 매칭될 때 메인 뎁스(1단계)에 바로 표시한다.
+ */
+export function buildContextMenuSpecs(
+  settings: Pick<FormatSettings, 'extractionPreset' | 'imageContextMenuMode'>,
+): ContextMenuSpec[] {
+  const mode = settings.imageContextMenuMode;
+  const specs: ContextMenuSpec[] = [];
+
+  if (mode === 'quick-copy' || mode === 'both') {
+    specs.push({
+      id: CONTEXT_MENU_IDS.QUICK_COPY_IMAGE,
+      title: buildContextMenuQuickCopyTitle(settings),
+      contexts: ['image'],
+    });
+  }
+  if (mode === 'sidepanel' || mode === 'both') {
+    specs.push({
+      id: CONTEXT_MENU_IDS.TAG_IMAGE,
+      title: '사이드 패널에서 상세 추출',
+      contexts: ['image'],
+    });
+  }
+  specs.push({
+    id: CONTEXT_MENU_IDS.SCAN_PAGE,
+    title: '이 페이지 이미지 스캔',
+    contexts: ['page'],
+  });
+
+  return specs;
 }
 
 export async function executeContextQuickCopy(

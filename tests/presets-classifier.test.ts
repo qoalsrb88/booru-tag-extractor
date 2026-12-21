@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { initBooruQuickCopy } from '../src/booru/quick-copy';
 import { DEFAULT_SETTINGS, SETTINGS_VERSION } from '../src/shared/constants';
 import { mergeSettings, needsSettingsMigration } from '../src/shared/storage';
-import { buildCopyText, filterTagsForCopy } from '../src/shared/tag-format';
+import { buildCopyGroups, buildCopyText, filterTagsForCopy } from '../src/shared/tag-format';
 import { classifyTagsWithPack, createTagPackFromData } from '../src/shared/tagorg-engine';
 import type { FormatSettings, TagItem } from '../src/shared/types';
 
@@ -121,12 +121,14 @@ const SAMPLE_TAGS: TagItem[] = [
 ];
 
 describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이션', () => {
-  it('기본값은 캐릭터 디자인 프리셋 + NAI 문법(escapeParens=false)이다', () => {
+  it('기본값은 캐릭터 디자인 프리셋 + NAI 문법 + 마지막 쉼표 ON + 카테고리 줄바꿈 ON이다', () => {
     expect(DEFAULT_SETTINGS.settingsVersion).toBe(SETTINGS_VERSION);
     expect(DEFAULT_SETTINGS.extractionPreset).toBe('character-design');
     expect(DEFAULT_SETTINGS.includeDesignProps).toBe(false);
     expect(DEFAULT_SETTINGS.escapeParens).toBe(false);
     expect(DEFAULT_SETTINGS.separator).toBe('comma');
+    expect(DEFAULT_SETTINGS.trailingComma).toBe(true);
+    expect(DEFAULT_SETTINGS.lineBreakByCategory).toBe(true);
     expect(DEFAULT_SETTINGS.replaceUnderscores).toBe(true);
   });
 
@@ -155,18 +157,31 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     expect(migrated.generalThreshold).toBe(0.42);
     expect(migrated.showPageQuickCopy).toBe(false);
 
-    // v2 이후 사용자가 직접 로컬 \( \) 문법과 씬 전체를 선택하면 유지된다
+    // v2 이후 사용자가 직접 선택한 문법·프리셋·줄바꿈·마지막 쉼표 설정은 유지된다
     const userV2: Partial<FormatSettings> = {
       settingsVersion: SETTINGS_VERSION,
       extractionPreset: 'full-scene',
       includeDesignProps: true,
       escapeParens: true,
+      trailingComma: false,
+      lineBreakByCategory: false,
     };
     expect(needsSettingsMigration(userV2)).toBe(false);
     const kept = mergeSettings(userV2);
     expect(kept.extractionPreset).toBe('full-scene');
     expect(kept.includeDesignProps).toBe(true);
     expect(kept.escapeParens).toBe(true);
+    expect(kept.trailingComma).toBe(false);
+    expect(kept.lineBreakByCategory).toBe(false);
+
+    // 기존 v2 저장값에 새 필드가 없으면 기본값(true)으로 채워진다
+    const olderV2: Partial<FormatSettings> = {
+      settingsVersion: SETTINGS_VERSION,
+      extractionPreset: 'character-design',
+    };
+    const upgraded = mergeSettings(olderV2);
+    expect(upgraded.trailingComma).toBe(true);
+    expect(upgraded.lineBreakByCategory).toBe(true);
   });
 
   it('캐릭터 디자인 프리셋은 외형·의상·종족(+guess 추정)만 의미 순서로 추출하고, + 소품·무기 토글을 반영한다', () => {
@@ -182,11 +197,37 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     const baseDesign = buildCopyText(SAMPLE_TAGS, structuredClone(DEFAULT_SETTINGS), new Set(), {
       classifications,
     });
+    // TagOrganizer 기본 레이아웃 세부 섹션별 줄바꿈 + 마지막 쉼표 기본 적용
+    // (종족 -> 의상 -> 신체 -> 눈 -> 머리카락·머리장식)
     expect(baseDesign).toBe(
-      'cat girl, long hair, blue eyes, halo, hair ribbon, neon cyber dress, school uniform, thighhighs',
+      [
+        'cat girl,',
+        'neon cyber dress, school uniform, thighhighs,',
+        'halo,',
+        'blue eyes,',
+        'long hair, hair ribbon,',
+      ].join('\n'),
     );
 
-    // + 소품·무기 토글 ON 시 object/weapon, object/prop만 추가 (object/food=cake는 제외 유지)
+    // 세부 섹션별 그룹핑과 색상 메타 검증 (의상/신체/눈/머리카락이 서로 다른 RGB 틴트를 가짐)
+    const groups = buildCopyGroups(SAMPLE_TAGS, structuredClone(DEFAULT_SETTINGS), new Set(), {
+      classifications,
+    });
+    expect(groups.map((g) => g.id)).toEqual(['character', 'clothes', 'body', 'eyes', 'hair']);
+    expect(new Set(groups.map((g) => g.rgb)).size).toBe(5);
+
+    // 줄바꿈 OFF 시에도 TagOrganizer 레이아웃 순서를 유지하며 한 줄 + 마지막 쉼표로 출력
+    const singleLineDesign = buildCopyText(
+      SAMPLE_TAGS,
+      { ...structuredClone(DEFAULT_SETTINGS), lineBreakByCategory: false },
+      new Set(),
+      { classifications },
+    );
+    expect(singleLineDesign).toBe(
+      'cat girl, neon cyber dress, school uniform, thighhighs, halo, blue eyes, long hair, hair ribbon,',
+    );
+
+    // + 소품·무기 토글 ON 시 object/weapon, object/prop만 별도 사물 줄로 추가 (object/food=cake는 제외 유지)
     const withProps = buildCopyText(
       SAMPLE_TAGS,
       { ...structuredClone(DEFAULT_SETTINGS), includeDesignProps: true },
@@ -194,7 +235,14 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
       { classifications },
     );
     expect(withProps).toBe(
-      'cat girl, long hair, blue eyes, halo, hair ribbon, neon cyber dress, school uniform, thighhighs, sword, bag',
+      [
+        'cat girl,',
+        'neon cyber dress, school uniform, thighhighs,',
+        'halo,',
+        'blue eyes,',
+        'long hair, hair ribbon,',
+        'sword, bag,',
+      ].join('\n'),
     );
 
     // 예외 포함(includedNames)으로 제외된 smile만 추가 가능
@@ -305,7 +353,7 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     expect(btn.title).toContain('캐릭터 디자인');
     // 프리패치 완료 상태에서는 await 없이 클릭 반환 직후(동기 틱) 즉시 copyTextFn이 호출되어야 한다
     btn.click();
-    expect(copied).toEqual(['long hair, school uniform']);
+    expect(copied).toEqual(['school uniform,\nlong hair,']);
     await new Promise((r) => setTimeout(r, 0));
     expect(toasts[0]).toContain('2개 태그 복사됨 · 캐릭터 디자인 (#999)');
 
@@ -321,7 +369,7 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     btn.click();
     await new Promise((r) => setTimeout(r, 10));
     expect(classifyMock).toHaveBeenCalledTimes(2);
-    expect(copied[1]).toBe('long hair, blue eyes, school uniform');
+    expect(copied[1]).toBe('school uniform,\nblue eyes,\nlong hair,');
     ctrl!.destroy();
   });
 
@@ -343,7 +391,7 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
       classifications,
       packAvailable: true,
     });
-    expect(out).toBe('long hair, school uniform');
+    expect(out).toBe('school uniform,\nlong hair,');
 
     // packAvailable=true에서 분류 맵에 없는 신규 general 태그는 캐릭터 디자인에서 누출되지 않는다
     const partial = filterTagsForCopy(
@@ -402,12 +450,12 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     const btn = doc.querySelector<HTMLButtonElement>('.bte-card-btn')!;
     btn.click();
     await new Promise((r) => setTimeout(r, 10));
-    expect(copied[0]).toBe('long hair, school uniform');
+    expect(copied[0]).toBe('school uniform,\nlong hair,');
     expect(classifyMock).toHaveBeenCalledTimes(1);
 
     // 재클릭 시 태그·분류 모두 캐시 적중으로 동기 틱 복사 + 추가 분류 요청 0회
     btn.click();
-    expect(copied[1]).toBe('long hair, school uniform');
+    expect(copied[1]).toBe('school uniform,\nlong hair,');
     expect(classifyMock).toHaveBeenCalledTimes(1);
     ctrl!.destroy();
   });

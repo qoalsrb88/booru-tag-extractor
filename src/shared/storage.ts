@@ -7,7 +7,11 @@ import {
   STORAGE_KEYS,
 } from './constants';
 import { isValidExtractionPreset } from './presets';
-import type { FormatSettings, PendingAction } from './types';
+import type { FormatSettings, ImageContextMenuMode, PendingAction } from './types';
+
+function isValidImageContextMenuMode(value: unknown): value is ImageContextMenuMode {
+  return value === 'quick-copy' || value === 'sidepanel' || value === 'both';
+}
 
 export function clampPreviewHeight(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
@@ -53,6 +57,14 @@ export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatS
     extractionPreset,
     includeDesignProps,
     escapeParens,
+    trailingComma:
+      typeof raw.trailingComma === 'boolean'
+        ? raw.trailingComma
+        : DEFAULT_SETTINGS.trailingComma,
+    lineBreakByCategory:
+      typeof raw.lineBreakByCategory === 'boolean'
+        ? raw.lineBreakByCategory
+        : DEFAULT_SETTINGS.lineBreakByCategory,
     enabledCategories: {
       ...DEFAULT_SETTINGS.enabledCategories,
       ...(raw.enabledCategories ?? {}),
@@ -63,6 +75,9 @@ export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatS
       typeof raw.showPageQuickCopy === 'boolean'
         ? raw.showPageQuickCopy
         : DEFAULT_SETTINGS.showPageQuickCopy,
+    imageContextMenuMode: isValidImageContextMenuMode(raw.imageContextMenuMode)
+      ? raw.imageContextMenuMode
+      : DEFAULT_SETTINGS.imageContextMenuMode,
   };
 }
 

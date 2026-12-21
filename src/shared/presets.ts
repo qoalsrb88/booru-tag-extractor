@@ -1,9 +1,10 @@
 // TagOrganizer 분류 체계 기반 초경량 프리셋 매칭·의미 정렬 유틸리티
 // (tagorg-core.js 의존성이 없어 Content Script에도 가볍게 번들할 수 있다.)
-import { EXTRACTION_PRESET_MAP } from './constants';
+import { EXTRACTION_PRESET_MAP, SEMANTIC_LAYOUT_SECTION_ORDER } from './constants';
 import type {
   ExtractionPresetId,
   FormatSettings,
+  SemanticLayoutSectionId,
   SemanticMainCategory,
   TagCategory,
   TagClassificationMap,
@@ -28,24 +29,34 @@ const VALID_MAIN_CATEGORIES = new Set<SemanticMainCategory>([
   'unknown',
 ]);
 
-/** TagOrganizer 의미 출력 순서 (인원→종족→캐릭터→작품→스타일→구도→행동→신체→표정→의상→사물→이펙트→배경→메타→미분류) */
+/**
+ * TagOrganizer 기본 레이아웃(layouts.default.sections) 기준 세부 출력 순서.
+ * 줄바꿈 ON/OFF 전환 시에도 태그 순서가 일관되게 유지된다.
+ * (인원→캐릭터·종족·작품→스타일→구도→시선→행동→의상→신체→표정→눈→머리카락→사물·풍경→이펙트→배경→메타·텍스트→미분류)
+ */
 const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
+  // count
   'subject/count',
+  // character (종족 → 캐릭터 → 작품)
   'subject/species',
   'subject/character',
   'subject',
   'series',
+  // style
   'style/artist',
   'style/medium',
   'style/art_style',
   'style/color',
   'style',
+  // composition
   'composition/framing',
   'composition/angle',
   'composition/focus',
   'composition/format',
   'composition',
+  // gaze
   'action/gaze',
+  // action (except gaze, expression)
   'action/posture',
   'action/gesture',
   'action/activity',
@@ -53,18 +64,8 @@ const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
   'action/interaction',
   'action/sexual',
   'action',
-  'body/hair',
-  'body/eyes',
-  'body/face',
-  'body/skin',
-  'body/torso',
-  'body/lower',
-  'body/limbs',
-  'body/features',
-  'body',
-  'action/expression',
+  // clothes (except hair_acc)
   'clothes/headwear',
-  'clothes/hair_acc',
   'clothes/onepiece',
   'clothes/outer',
   'clothes/top',
@@ -77,6 +78,22 @@ const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
   'clothes/detail',
   'clothes/state',
   'clothes',
+  // body (except hair, eyes)
+  'body/face',
+  'body/skin',
+  'body/torso',
+  'body/lower',
+  'body/limbs',
+  'body/features',
+  'body',
+  // expression
+  'action/expression',
+  // eyes
+  'body/eyes',
+  // hair (body/hair + clothes/hair_acc)
+  'body/hair',
+  'clothes/hair_acc',
+  // object (+ background/scenery)
   'object/weapon',
   'object/prop',
   'object/food',
@@ -86,16 +103,19 @@ const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
   'object/fluid',
   'object/symbol',
   'object',
+  'background/scenery',
+  // effect
   'effect/lighting',
   'effect/atmosphere',
   'effect/lens',
   'effect/motion',
   'effect',
+  // background (except scenery)
   'background/bg_type',
   'background/location',
   'background/time',
-  'background/scenery',
   'background',
+  // meta & text
   'meta/quality',
   'meta/aesthetic',
   'meta/date',
@@ -106,9 +126,14 @@ const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
   'text/mark',
   'text/in_image',
   'text',
+  // rest
   'etc',
   'unknown',
 ];
+
+const SEMANTIC_LAYOUT_SECTION_RANK = new Map<SemanticLayoutSectionId, number>(
+  SEMANTIC_LAYOUT_SECTION_ORDER.map((id, idx) => [id, idx]),
+);
 
 const SEMANTIC_PRIMARY_RANK = new Map<string, number>(
   SEMANTIC_PRIMARY_ORDER.map((key, idx) => [key, idx]),
@@ -211,6 +236,35 @@ function isPrimaryOrSub(primary: string, main: SemanticMainCategory): boolean {
 }
 
 /**
+ * TagOrganizer 기본 레이아웃(layouts.default.sections) 기준 세부 섹션을 반환한다.
+ * - first-match 규칙으로 의상/신체/눈/머리카락(+머리장식)/표정/시선 등을 세분화한다.
+ */
+export function resolveSemanticLayoutSection(primary: string): SemanticLayoutSectionId {
+  if (primary === 'subject/count') return 'count';
+  if (isPrimaryOrSub(primary, 'subject') || isPrimaryOrSub(primary, 'series')) return 'character';
+  if (isPrimaryOrSub(primary, 'style')) return 'style';
+  if (isPrimaryOrSub(primary, 'composition')) return 'composition';
+  if (primary === 'action/gaze') return 'gaze';
+  if (isPrimaryOrSub(primary, 'action') && primary !== 'action/expression') return 'action';
+  if (isPrimaryOrSub(primary, 'clothes') && primary !== 'clothes/hair_acc') return 'clothes';
+  if (isPrimaryOrSub(primary, 'body') && primary !== 'body/hair' && primary !== 'body/eyes') {
+    return 'body';
+  }
+  if (primary === 'action/expression') return 'expression';
+  if (primary === 'body/eyes') return 'eyes';
+  if (primary === 'body/hair' || primary === 'clothes/hair_acc') return 'hair';
+  if (isPrimaryOrSub(primary, 'object') || primary === 'background/scenery') return 'object';
+  if (isPrimaryOrSub(primary, 'effect')) return 'effect';
+  if (isPrimaryOrSub(primary, 'background')) return 'background';
+  if (isPrimaryOrSub(primary, 'meta') || isPrimaryOrSub(primary, 'text')) return 'meta';
+  return 'rest';
+}
+
+export function getSemanticLayoutRank(section: SemanticLayoutSectionId): number {
+  return SEMANTIC_LAYOUT_SECTION_RANK.get(section) ?? 999;
+}
+
+/**
  * 표시와 복사가 동일한 규칙으로 태그의 시맨틱 분류를 결정한다.
  * - packAvailable === false(팩 미탑재 확정)일 때만 undefined를 반환해 general 폴백을 허용한다.
  * - 그 외 시맨틱 모드에서 아직 분류 맵에 없는 태그는 fallbackClassifyTag(unknown/1차 카테고리)로 처리해
@@ -303,7 +357,7 @@ export function matchesExtractionPreset(
   return true;
 }
 
-/** TagOrganizer 의미 순서 우선, 동일 분류 내에서는 AI 신뢰도 내림차순 → 알파벳 순 정렬 */
+/** TagOrganizer 기본 레이아웃 섹션 순서 우선, 동일 분류 내에서는 AI 신뢰도 내림차순 → 알파벳 순 정렬 */
 export function sortTagsBySemanticOrder(
   tags: readonly TagItem[],
   classifications: TagClassificationMap,
@@ -316,6 +370,10 @@ export function sortTagsBySemanticOrder(
     const infoB =
       lookupClassification(classifications, b.category, normalizeFn(b.name)) ??
       fallbackClassifyTag(b.category);
+    const secDiff =
+      getSemanticLayoutRank(resolveSemanticLayoutSection(infoA.primary)) -
+      getSemanticLayoutRank(resolveSemanticLayoutSection(infoB.primary));
+    if (secDiff !== 0) return secDiff;
     const rankDiff = getSemanticRank(infoA.primary) - getSemanticRank(infoB.primary);
     if (rankDiff !== 0) return rankDiff;
     if (a.confidence !== undefined && b.confidence !== undefined) {

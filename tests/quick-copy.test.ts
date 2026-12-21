@@ -182,7 +182,7 @@ describe('사이드 패널 높이 설정 및 Booru 퀵 복사 파서/주입기',
     await flushMicrotasks();
 
     expect(copied).toEqual([
-      'wakatsuma bbps4, tono hanna, 1girl, e.g.o \\(project moon\\)',
+      'wakatsuma bbps4,\ntono hanna,\n1girl, e.g.o \\(project moon\\),',
     ]);
     expect((btns[0] as HTMLButtonElement).dataset.state).toBe('done');
     expect(toasts[0]).toContain('4개 태그 복사됨 · 전체 원본');
@@ -247,19 +247,19 @@ describe('사이드 패널 높이 설정 및 Booru 퀵 복사 파서/주입기',
     // 1) 첫 번째 카드 클릭 -> JSON API로 카테고리 구분 조회 (meta/rating 자동 제외)
     cardBtns[0].click();
     await flushMicrotasks();
-    expect(copied[0]).toBe('mika pikazo, 1girl, smile');
+    expect(copied[0]).toBe('mika pikazo,\n1girl, smile,');
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     // 2) 같은 카드 재클릭 -> 캐시 적중으로 추가 fetch 0회
     cardBtns[0].click();
     await flushMicrotasks();
-    expect(copied[1]).toBe('mika pikazo, 1girl, smile');
+    expect(copied[1]).toBe('mika pikazo,\n1girl, smile,');
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     // 3) 두 번째 카드 클릭 -> 네트워크 429 시 data-tags 폴백 복사 성공
     cardBtns[1].click();
     await flushMicrotasks();
-    expect(copied[2]).toBe('1girl, offline fallback');
+    expect(copied[2]).toBe('1girl, offline fallback,');
 
     ctrl!.destroy();
   });

@@ -203,18 +203,27 @@
               <span>복사 프롬프트</span>
               <span id="copy-count" class="copy-count">0개 선택</span>
             </div>
-            <button id="btn-copy" type="button" class="btn btn-primary btn-copy-main" disabled>
-              태그 복사
-            </button>
+            <div class="copy-box-actions">
+              <label
+                id="wrap-line-break"
+                class="toggle-chip toggle-chip-pill toggle-chip-pill-blue"
+                title="카테고리(세부 섹션)별로 줄바꿈해 출력 (꺼두면 한 줄로 연결)"
+              >
+                <input id="opt-line-break" type="checkbox" checked />
+                <span>카테고리 줄바꿈</span>
+              </label>
+              <button id="btn-copy" type="button" class="btn btn-primary btn-copy-main" disabled>
+                태그 복사
+              </button>
+            </div>
           </div>
-          <textarea
+          <div
             id="copy-preview"
             class="copy-preview"
-            readonly
-            spellcheck="false"
+            tabindex="0"
+            role="region"
             aria-label="클립보드에 복사될 최종 태그 텍스트"
-            placeholder="복사할 태그가 없습니다."
-          ></textarea>
+          ></div>
           <div
             id="copy-resize-handle"
             class="copy-resize-handle"
@@ -344,13 +353,22 @@
         <section class="card">
           <h2>4. 출력 포맷 (고급)</h2>
           <p class="help-text">
-            AI 이미지 생성 모델 표준값(쉼표 구분 · 밑줄→공백)이 기본 적용됩니다. 특수 용도에서만
-            변경하세요. (괄호 이스케이프는 태그 결과 탭에서 바로 전환할 수 있습니다.)
+            AI 이미지 생성 모델 표준값(쉼표 구분 · 마지막 쉼표 · 밑줄→공백)이 기본 적용됩니다.
+            특수 용도에서만 변경하세요. (괄호 이스케이프·카테고리 줄바꿈은 태그 결과 탭에서 바로
+            전환할 수 있습니다.)
           </p>
           <div class="advanced-format-row">
             <label class="toggle-chip">
               <input id="opt-comma" type="checkbox" checked />
               <span>쉼표 구분 (, )</span>
+            </label>
+            <label
+              id="wrap-trailing-comma"
+              class="toggle-chip"
+              title="프롬프트 중간에 바로 붙여넣을 수 있도록 마지막 태그 끝에 쉼표(,)를 붙입니다"
+            >
+              <input id="opt-trailing-comma" type="checkbox" checked />
+              <span>마지막 쉼표 추가 (끝에 ,)</span>
             </label>
             <label class="toggle-chip">
               <input id="opt-underscore" type="checkbox" checked />
@@ -360,7 +378,7 @@
         </section>
 
         <section class="card">
-          <h2>5. Booru 페이지 내 퀵 복사 버튼</h2>
+          <h2>5. Booru 퀵 복사 · 이미지 우클릭 메뉴</h2>
           <p class="help-text">
             Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
             아래에 원클릭 태그 복사 버튼을 표시합니다. (현재 프리셋·문법·블랙리스트 자동 반영)
@@ -369,6 +387,18 @@
             <input id="opt-page-quick-copy" type="checkbox" checked />
             <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
           </label>
+          <div class="field field-inline">
+            <label for="select-context-menu-mode">이미지 우클릭 컨텍스트 메뉴</label>
+            <select id="select-context-menu-mode">
+              <option value="quick-copy">태그 바로 복사만 표시 — 메인 메뉴 1뎁스 (추천)</option>
+              <option value="sidepanel">사이드 패널 상세 추출만 표시 — 메인 메뉴 1뎁스</option>
+              <option value="both">둘 다 표시 — 하위 메뉴(Booru Tag Extractor &gt;)</option>
+            </select>
+          </div>
+          <p class="help-text help-text-compact">
+            Chrome 정책상 이미지 우클릭 항목이 1개일 때만 메인 메뉴에 바로 뜨며, 2개 이상이면 하위
+            메뉴로 묶입니다.
+          </p>
         </section>
 
         <section id="update-card" class="card">

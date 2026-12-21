@@ -86,9 +86,34 @@ describe('태그 포맷팅·필터링·비교 로직', () => {
     ];
 
     const disabled = new Set(['smile']);
+    // 기본값: 카테고리별 줄바꿈 ON + 마지막 쉼표 ON
     expect(buildCopyText(tags, settings, disabled)).toBe(
-      'artist a, alice \\(blue archive\\), 1girl',
+      'artist a,\nalice \\(blue archive\\),\n1girl,',
     );
+
+    // 줄바꿈 OFF + 마지막 쉼표 ON
+    expect(
+      buildCopyText(tags, { ...settings, lineBreakByCategory: false }, disabled),
+    ).toBe('artist a, alice \\(blue archive\\), 1girl,');
+
+    // 줄바꿈 ON + 마지막 쉼표 OFF (중간 줄 끝 쉼표는 유지하고 마지막 줄 끝만 제거)
+    expect(
+      buildCopyText(tags, { ...settings, trailingComma: false }, disabled),
+    ).toBe('artist a,\nalice \\(blue archive\\),\n1girl');
+
+    // 줄바꿈 OFF + 마지막 쉼표 OFF
+    expect(
+      buildCopyText(
+        tags,
+        { ...settings, lineBreakByCategory: false, trailingComma: false },
+        disabled,
+      ),
+    ).toBe('artist a, alice \\(blue archive\\), 1girl');
+
+    // 공백 구분자에서는 trailingComma가 켜져 있어도 쉼표를 붙이지 않는다
+    expect(
+      buildCopyText(tags, { ...settings, separator: 'space', trailingComma: true }, disabled),
+    ).toBe('artist a\nalice \\(blue archive\\)\n1girl');
   });
 
   it('Booru 원본과 AI 태그 비교(일치/원본전용/AI전용/합집합)를 정확히 산출한다', () => {

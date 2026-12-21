@@ -1,16 +1,44 @@
-import { CATEGORY_ORDER, KAOMOJI_TAGS } from './constants';
 import {
+  CATEGORY_COLORS,
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  CATEGORY_RGB,
+  KAOMOJI_TAGS,
+  SEMANTIC_LAYOUT_SECTION_COLORS,
+  SEMANTIC_LAYOUT_SECTION_LABELS,
+  SEMANTIC_LAYOUT_SECTION_RGB,
+} from './constants';
+import {
+  fallbackClassifyTag,
+  lookupClassification,
   matchesExtractionPreset,
   resolveSemanticForPreset,
+  resolveSemanticLayoutSection,
   sortTagsBySemanticOrder,
 } from './presets';
 import type {
   CompareResult,
   FormatSettings,
+  SemanticLayoutSectionId,
   TagCategory,
   TagClassificationMap,
   TagItem,
 } from './types';
+
+export interface CopyOutputGroup {
+  /** 그룹 식별자 (시맨틱 모드: SemanticLayoutSectionId, raw-all/폴백: TagCategory) */
+  id: string;
+  /** 화면 툴팁·접근성 표시용 그룹명 */
+  label: string;
+  /** 대표 HEX 색상 */
+  color: string;
+  /** CSS rgba() 틴트용 "r, g, b" 문자열 */
+  rgb: string;
+  /** 최종 포맷이 적용된 태그 문자열 목록 */
+  formattedTags: string[];
+  /** 원본 TagItem 목록 */
+  tags: TagItem[];
+}
 
 export interface CopyFilterOptions {
   /** TagOrganizer 시맨틱 분류 맵 (미전달 시 안전 폴백 또는 raw-all 동작) */
@@ -155,6 +183,87 @@ export function filterTagsForCopy(
   return filtered;
 }
 
+/** 복사 대상 태그를 카테고리/세부 섹션별 출력 그룹으로 묶어 반환 (줄바꿈·색상 하이라이트 단일 출처) */
+export function buildCopyGroups(
+  tags: readonly TagItem[],
+  settings: FormatSettings,
+  disabledNames: ReadonlySet<string>,
+  options?: CopyFilterOptions,
+): CopyOutputGroup[] {
+  const selected = filterTagsForCopy(tags, settings, disabledNames, options);
+  if (selected.length === 0) return [];
+
+  const classifications = options?.classifications;
+  const hasClassifications =
+    classifications !== undefined && Object.keys(classifications).length > 0;
+  const packAvailable = options?.packAvailable ?? hasClassifications;
+  const useSemanticGroups =
+    settings.extractionPreset !== 'raw-all' && packAvailable && classifications !== undefined;
+
+  const groups: CopyOutputGroup[] = [];
+  const byId = new Map<string, CopyOutputGroup>();
+
+  for (const tag of selected) {
+    let id: string;
+    let label: string;
+    let color: string;
+    let rgb: string;
+
+    if (useSemanticGroups) {
+      const norm = normalizeTagName(tag.name);
+      const info =
+        lookupClassification(classifications, tag.category, norm) ??
+        fallbackClassifyTag(tag.category);
+      const sec: SemanticLayoutSectionId = resolveSemanticLayoutSection(info.primary);
+      id = sec;
+      label = SEMANTIC_LAYOUT_SECTION_LABELS[sec];
+      color = SEMANTIC_LAYOUT_SECTION_COLORS[sec];
+      rgb = SEMANTIC_LAYOUT_SECTION_RGB[sec];
+    } else {
+      const cat = tag.category;
+      id = cat;
+      label = CATEGORY_LABELS[cat];
+      color = CATEGORY_COLORS[cat];
+      rgb = CATEGORY_RGB[cat];
+    }
+
+    let grp = byId.get(id);
+    if (!grp) {
+      grp = { id, label, color, rgb, formattedTags: [], tags: [] };
+      byId.set(id, grp);
+      groups.push(grp);
+    }
+    grp.tags.push(tag);
+    grp.formattedTags.push(formatSingleTag(tag.name, settings));
+  }
+
+  return groups;
+}
+
+/** 출력 그룹 배열을 설정(쉼표 구분 · 마지막 쉼표 · 카테고리별 줄바꿈)에 맞춰 최종 문자열로 직렬화 */
+export function formatCopyGroupsToText(
+  groups: readonly CopyOutputGroup[],
+  settings: Pick<FormatSettings, 'separator' | 'trailingComma' | 'lineBreakByCategory'>,
+): string {
+  if (groups.length === 0) return '';
+
+  const isComma = settings.separator === 'comma';
+  const tagJoiner = isComma ? ', ' : ' ';
+  const trailing = isComma && settings.trailingComma ? ',' : '';
+
+  if (settings.lineBreakByCategory) {
+    const lines = groups.map((g) => g.formattedTags.join(tagJoiner)).filter(Boolean);
+    if (lines.length === 0) return '';
+    // 줄바꿈 모드에서 쉼표 구분이 켜져 있으면 중간 줄 끝에도 ','를 붙여 다음 줄 첫 태그와 합쳐지지 않게 보장
+    const lineJoiner = isComma ? ',\n' : '\n';
+    return `${lines.join(lineJoiner)}${trailing}`;
+  }
+
+  const allTags = groups.flatMap((g) => g.formattedTags);
+  if (allTags.length === 0) return '';
+  return `${allTags.join(tagJoiner)}${trailing}`;
+}
+
 /** 최종 복사 문자열 생성 */
 export function buildCopyText(
   tags: readonly TagItem[],
@@ -162,9 +271,8 @@ export function buildCopyText(
   disabledNames: ReadonlySet<string>,
   options?: CopyFilterOptions,
 ): string {
-  const selected = filterTagsForCopy(tags, settings, disabledNames, options);
-  const formatted = selected.map((tag) => formatSingleTag(tag.name, settings));
-  return formatted.join(settings.separator === 'comma' ? ', ' : ' ');
+  const groups = buildCopyGroups(tags, settings, disabledNames, options);
+  return formatCopyGroupsToText(groups, settings);
 }
 
 /** Booru 원본 태그와 AI 추론 태그를 비교해 일치/원본전용/AI전용/합집합 산출 */
