@@ -103,17 +103,25 @@ export class VlmClient {
       throw new VlmError('aborted', 'VLM 보강 요청을 취소했습니다.');
     }
 
-    const cacheKey = this.buildCacheKey(request, settings);
+    // 요청 진행 중 UI에서 설정/키가 변경되어도 캐시 키·프롬프트·파싱·결과 문체가 어긋나지 않도록 스냅샷 고정
+    const settingsSnapshot = structuredClone(settings);
+    const provider = request.providerOverride ?? settingsSnapshot.activeProvider;
+    const profile = settingsSnapshot.profiles[provider];
+    const apiKeySnapshot = secrets[provider];
+
+    const cacheKey = this.buildCacheKey(request, settingsSnapshot);
     if (!request.forceRefresh) {
-      const cached = this.getCached(request, settings);
+      const cached = this.getCached(request, settingsSnapshot);
       if (cached) return cached;
     }
 
-    const provider = request.providerOverride ?? settings.activeProvider;
-    const profile = settings.profiles[provider];
     const startedAt = Date.now();
 
-    const prepared = await prepareImageForVlm(request.imageDataUrl, settings.maxDimension, 0.85);
+    const prepared = await prepareImageForVlm(
+      request.imageDataUrl,
+      settingsSnapshot.maxDimension,
+      0.85,
+    );
     if (request.signal?.aborted) {
       throw new VlmError('aborted', 'VLM 보강 요청을 취소했습니다.', { provider });
     }
@@ -122,9 +130,9 @@ export class VlmClient {
       anchorTags: request.anchorTags,
       extractionPreset: request.extractionPreset,
       includeDesignProps: request.includeDesignProps,
-      style: settings.style,
-      depth: settings.depth,
-      customInstruction: settings.customInstruction,
+      style: settingsSnapshot.style,
+      depth: settingsSnapshot.depth,
+      customInstruction: settingsSnapshot.customInstruction,
     });
 
     const raw = await callVlmVision(
@@ -132,7 +140,7 @@ export class VlmClient {
         provider,
         baseUrl: profile.baseUrl,
         model: profile.model,
-        apiKey: secrets[provider],
+        apiKey: apiKeySnapshot,
         signal: request.signal,
         fetchImpl: this.fetchImpl,
       },
@@ -141,7 +149,7 @@ export class VlmClient {
     );
 
     const parsed = parseVlmDetailsResponse(raw.text, {
-      style: settings.style,
+      style: settingsSnapshot.style,
       anchorTags: request.anchorTags,
     });
 
@@ -149,8 +157,8 @@ export class VlmClient {
       items: parsed.items,
       provider,
       model: profile.model.trim(),
-      style: settings.style,
-      depth: settings.depth,
+      style: settingsSnapshot.style,
+      depth: settingsSnapshot.depth,
       extractionPreset: request.extractionPreset,
       elapsedMs: Date.now() - startedAt,
       fromCache: false,

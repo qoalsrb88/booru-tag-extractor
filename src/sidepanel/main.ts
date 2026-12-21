@@ -67,12 +67,14 @@ import { listVlmModels, testVlmConnection } from '../vlm/providers';
 import {
   findConfiguredLocalFallbackProvider,
   isInsecureRemoteHttpUrl,
+  isLoopbackUrl,
   isProviderConfigured,
   loadVlmSecrets,
   loadVlmSettings,
   normalizeVlmBaseUrl,
   saveVlmSecrets,
   saveVlmSettings,
+  saveVlmSettingsAndSecrets,
 } from '../vlm/storage';
 import {
   DEFAULT_VLM_SETTINGS,
@@ -125,10 +127,17 @@ const state = {
   settings: structuredClone(DEFAULT_SETTINGS) as FormatSettings,
   vlmSettings: structuredClone(DEFAULT_VLM_SETTINGS) as VlmSettings,
   vlmSecrets: {} as VlmSecrets,
+  /** 미저장 편집값은 프로바이더별 임시 드래프트로만 보관해 저장된 설정/키의 불일치 영속화를 차단 */
+  vlmDraftProfiles: {} as Partial<Record<VlmProviderId, { baseUrl: string; model: string }>>,
+  vlmDraftSecrets: {} as Partial<Record<VlmProviderId, string>>,
   vlmResult: null as VlmEnrichResult | null,
   disabledVlmIds: new Set<string>(),
   isEnrichingVlm: false,
   vlmAbort: null as AbortController | null,
+  vlmModelsAbort: null as AbortController | null,
+  vlmTestAbort: null as AbortController | null,
+  vlmModelsSeq: 0,
+  vlmTestSeq: 0,
   activeTab: 'tags' as ActiveTabName,
   currentWindowId: undefined as number | undefined,
   booruResult: null as BooruExtractResult | null,
@@ -1240,16 +1249,17 @@ function updateVlmStatusPillsAndHints(): void {
     state.vlmSettings,
     state.vlmSecrets,
   );
-  if (activeMeta.kind === 'local') {
+  const activeUrl = state.vlmSettings.profiles[activeId]?.baseUrl ?? '';
+  if (isLoopbackUrl(activeUrl)) {
     dom.vlmFallbackHint.textContent =
-      '로컬 VLM은 API 키와 클라우드 안전 필터 없이 내 PC에서 바로 실행됩니다.';
+      '로컬(루프백) VLM은 API 키와 클라우드 안전 필터 없이 내 PC에서 바로 실행됩니다.';
   } else if (localFallback) {
     const fbMeta = VLM_PROVIDER_METAS[localFallback];
     const fbModel = state.vlmSettings.profiles[localFallback].model;
     dom.vlmFallbackHint.textContent = `안전 필터 거절 시 원클릭 폴백 가능: ${fbMeta.shortLabel} (${fbModel})`;
   } else {
     dom.vlmFallbackHint.textContent =
-      '팁: 로컬 Ollama 또는 LM Studio 모델도 함께 설정해 두면 클라우드 거절 시 1클릭으로 재시도할 수 있습니다.';
+      '팁: 로컬 Ollama 또는 LM Studio(localhost) 모델도 함께 설정해 두면 클라우드 거절 시 1클릭으로 재시도할 수 있습니다.';
   }
 }
 
@@ -1268,7 +1278,11 @@ function renderVlmProviderOptions(): void {
 
 function fillVlmProfileInputs(providerId: VlmProviderId): void {
   const meta = VLM_PROVIDER_METAS[providerId];
-  const profile = state.vlmSettings.profiles[providerId];
+  const profile = state.vlmDraftProfiles[providerId] ?? state.vlmSettings.profiles[providerId];
+  const secretVal =
+    providerId in state.vlmDraftSecrets
+      ? (state.vlmDraftSecrets[providerId] ?? '')
+      : (state.vlmSecrets[providerId] ?? '');
   dom.vlmProviderDesc.textContent = meta.description;
   dom.inputVlmBaseUrl.value = profile.baseUrl;
   dom.inputVlmBaseUrl.placeholder = meta.defaultBaseUrl || 'https://... 또는 http://localhost:...';
@@ -1277,7 +1291,7 @@ function fillVlmProfileInputs(providerId: VlmProviderId): void {
   dom.labelVlmApiKey.textContent = meta.requiresApiKey
     ? `${meta.shortLabel} API 키 (필수 · 로컬 저장소 전용)`
     : `${meta.shortLabel} API 키 (선택 · 로컬 서버는 비워도 됨)`;
-  dom.inputVlmApiKey.value = state.vlmSecrets[providerId] ?? '';
+  dom.inputVlmApiKey.value = secretVal;
   dom.inputVlmApiKey.type = 'password';
   dom.btnVlmToggleKey.textContent = '보기';
   dom.selectVlmModelList.classList.add('is-hidden');
@@ -1285,17 +1299,27 @@ function fillVlmProfileInputs(providerId: VlmProviderId): void {
   updateVlmHttpWarning();
 }
 
-function captureCurrentVlmProfileInputs(providerId: VlmProviderId): void {
-  state.vlmSettings.profiles[providerId] = {
+function captureVlmProfileDraft(providerId: VlmProviderId): void {
+  state.vlmDraftProfiles[providerId] = {
     baseUrl: dom.inputVlmBaseUrl.value.trim(),
     model: dom.inputVlmModel.value.trim(),
   };
-  const keyVal = dom.inputVlmApiKey.value.trim();
-  if (keyVal) {
-    state.vlmSecrets[providerId] = keyVal;
-  } else {
-    delete state.vlmSecrets[providerId];
+  state.vlmDraftSecrets[providerId] = dom.inputVlmApiKey.value.trim();
+}
+
+function cancelPendingVlmSettingsRequests(): void {
+  state.vlmModelsSeq += 1;
+  state.vlmTestSeq += 1;
+  if (state.vlmModelsAbort) {
+    state.vlmModelsAbort.abort();
+    state.vlmModelsAbort = null;
   }
+  if (state.vlmTestAbort) {
+    state.vlmTestAbort.abort();
+    state.vlmTestAbort = null;
+  }
+  dom.btnVlmFetchModels.disabled = false;
+  dom.btnVlmTest.disabled = false;
 }
 
 function syncVlmSettingsUi(): void {
@@ -1353,7 +1377,11 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
         throw new VlmError('invalid_config', '분석할 이미지가 없습니다.');
       }
       const fetched = await fetchImageDataUrlViaSw(targetUrl);
-      if (genAtStart !== state.targetGen || controller.signal.aborted) return;
+      if (genAtStart !== state.targetGen) return;
+      if (controller.signal.aborted) {
+        showBanner('info', 'V5 보강 요청을 취소했습니다.');
+        return;
+      }
       dataUrl = fetched;
       state.currentImageDataUrl = fetched;
     }
@@ -1383,7 +1411,11 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
       state.vlmSecrets,
     );
 
-    if (genAtStart !== state.targetGen || controller.signal.aborted) return;
+    if (genAtStart !== state.targetGen) return;
+    if (controller.signal.aborted) {
+      showBanner('info', 'V5 보강 요청을 취소했습니다.');
+      return;
+    }
 
     state.vlmResult = result;
     state.disabledVlmIds.clear();
@@ -1397,6 +1429,7 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
       return;
     }
     if (err instanceof VlmError && err.code === 'refusal') {
+      const isCurrentLocal = isLoopbackUrl(state.vlmSettings.profiles[providerId]?.baseUrl ?? '');
       const localFallback = findConfiguredLocalFallbackProvider(
         providerId,
         state.vlmSettings,
@@ -1416,10 +1449,19 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
               }),
           },
         );
+      } else if (isCurrentLocal) {
+        showBanner(
+          'warn',
+          `현재 로컬 모델(${meta.shortLabel})이 이미지 분석을 거절했습니다. 다른 비검열 로컬 모델로 변경해 보세요.`,
+          {
+            label: 'VLM 설정 열기',
+            onClick: () => openVlmSettingsSection(),
+          },
+        );
       } else {
         showBanner(
           'warn',
-          `${meta.shortLabel} 안전 필터로 보강이 거절되었습니다. 로컬 Ollama/LM Studio를 설정하면 검열 없이 재시도할 수 있습니다.`,
+          `${meta.shortLabel} 안전 필터로 보강이 거절되었습니다. 로컬 Ollama/LM Studio(localhost)를 설정하면 검열 없이 재시도할 수 있습니다.`,
           {
             label: '로컬 VLM 설정',
             onClick: () => openVlmSettingsSection(),
@@ -2418,7 +2460,9 @@ function bindEvents(): void {
   // VLM 심층 보강 설정 이벤트
   dom.selectVlmProvider.addEventListener('change', () => {
     const prevProvider = state.vlmSettings.activeProvider;
-    captureCurrentVlmProfileInputs(prevProvider);
+    // 미저장 편집값은 임시 드래프트로만 보관해 URL과 API 키의 영속 저장 불일치를 원천 차단한다.
+    captureVlmProfileDraft(prevProvider);
+    cancelPendingVlmSettingsRequests();
     const nextProvider = dom.selectVlmProvider.value as VlmProviderId;
     state.vlmSettings.activeProvider = nextProvider;
     fillVlmProfileInputs(nextProvider);
@@ -2442,6 +2486,7 @@ function bindEvents(): void {
     const activeId = state.vlmSettings.activeProvider;
     dom.inputVlmApiKey.value = '';
     delete state.vlmSecrets[activeId];
+    delete state.vlmDraftSecrets[activeId];
     await saveVlmSecrets(state.vlmSecrets);
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
@@ -2452,17 +2497,31 @@ function bindEvents(): void {
   dom.btnVlmSave.addEventListener('click', async () => {
     const activeId = state.vlmSettings.activeProvider;
     const rawUrl = dom.inputVlmBaseUrl.value.trim();
-    if (rawUrl && !normalizeVlmBaseUrl(rawUrl)) {
-      dom.vlmTestStatus.textContent = '올바른 http:// 또는 https:// Base URL을 입력해 주세요.';
+    const normalizedUrl = rawUrl ? normalizeVlmBaseUrl(rawUrl) : '';
+    if (rawUrl && !normalizedUrl) {
+      dom.vlmTestStatus.textContent =
+        '올바른 http:// 또는 https:// Base URL을 입력해 주세요 (쿼리·프래그먼트·자격증명 금지).';
       dom.vlmTestStatus.classList.remove('is-hidden');
       return;
     }
-    captureCurrentVlmProfileInputs(activeId);
+
+    state.vlmSettings.profiles[activeId] = {
+      baseUrl: normalizedUrl || '',
+      model: dom.inputVlmModel.value.trim(),
+    };
+    const keyVal = dom.inputVlmApiKey.value.trim();
+    if (keyVal) {
+      state.vlmSecrets[activeId] = keyVal;
+    } else {
+      delete state.vlmSecrets[activeId];
+    }
+    delete state.vlmDraftProfiles[activeId];
+    delete state.vlmDraftSecrets[activeId];
     state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
-    await Promise.all([
-      saveVlmSettings(state.vlmSettings),
-      saveVlmSecrets(state.vlmSecrets),
-    ]);
+
+    // URL·모델·API 키를 단일 chrome.storage.local.set() 호출로 원자 저장한다.
+    await saveVlmSettingsAndSecrets(state.vlmSettings, state.vlmSecrets);
+    dom.inputVlmBaseUrl.value = state.vlmSettings.profiles[activeId].baseUrl;
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
     renderTargetCard();
@@ -2473,15 +2532,29 @@ function bindEvents(): void {
 
   dom.btnVlmFetchModels.addEventListener('click', async () => {
     const activeId = state.vlmSettings.activeProvider;
+    const reqUrl = dom.inputVlmBaseUrl.value.trim();
+    const seq = ++state.vlmModelsSeq;
+    state.vlmModelsAbort?.abort();
+    const controller = new AbortController();
+    state.vlmModelsAbort = controller;
+
     dom.btnVlmFetchModels.disabled = true;
     dom.vlmTestStatus.textContent = '사용 가능한 모델 목록을 조회 중...';
     dom.vlmTestStatus.classList.remove('is-hidden');
     try {
       const models = await listVlmModels({
         provider: activeId,
-        baseUrl: dom.inputVlmBaseUrl.value.trim(),
+        baseUrl: reqUrl,
         apiKey: dom.inputVlmApiKey.value.trim(),
+        signal: controller.signal,
       });
+      if (
+        seq !== state.vlmModelsSeq ||
+        activeId !== state.vlmSettings.activeProvider ||
+        reqUrl !== dom.inputVlmBaseUrl.value.trim()
+      ) {
+        return;
+      }
       if (models.length === 0) {
         dom.selectVlmModelList.classList.add('is-hidden');
         dom.vlmTestStatus.textContent = '조회된 모델이 없습니다. 모델 ID를 직접 입력해 주세요.';
@@ -2501,10 +2574,17 @@ function bindEvents(): void {
       dom.selectVlmModelList.classList.remove('is-hidden');
       dom.vlmTestStatus.textContent = `모델 ${models.length}개를 불러왔습니다. 목록에서 선택 후 저장하세요.`;
     } catch (err) {
+      if (seq !== state.vlmModelsSeq || activeId !== state.vlmSettings.activeProvider) return;
+      if (err instanceof VlmError && err.code === 'aborted') return;
       const msg = err instanceof Error ? err.message : String(err);
       dom.vlmTestStatus.textContent = `모델 목록 조회 실패: ${msg}`;
     } finally {
-      dom.btnVlmFetchModels.disabled = false;
+      if (state.vlmModelsAbort === controller) {
+        state.vlmModelsAbort = null;
+      }
+      if (seq === state.vlmModelsSeq) {
+        dom.btnVlmFetchModels.disabled = false;
+      }
     }
   });
 
@@ -2517,23 +2597,45 @@ function bindEvents(): void {
 
   dom.btnVlmTest.addEventListener('click', async () => {
     const activeId = state.vlmSettings.activeProvider;
+    const reqUrl = dom.inputVlmBaseUrl.value.trim();
+    const reqModel = dom.inputVlmModel.value.trim();
+    const seq = ++state.vlmTestSeq;
+    state.vlmTestAbort?.abort();
+    const controller = new AbortController();
+    state.vlmTestAbort = controller;
+
     dom.btnVlmTest.disabled = true;
     dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 연결을 테스트 중...`;
     dom.vlmTestStatus.classList.remove('is-hidden');
     try {
       const res = await testVlmConnection({
         provider: activeId,
-        baseUrl: dom.inputVlmBaseUrl.value.trim(),
-        model: dom.inputVlmModel.value.trim(),
+        baseUrl: reqUrl,
+        model: reqModel,
         apiKey: dom.inputVlmApiKey.value.trim(),
+        signal: controller.signal,
       });
+      if (
+        seq !== state.vlmTestSeq ||
+        activeId !== state.vlmSettings.activeProvider ||
+        reqUrl !== dom.inputVlmBaseUrl.value.trim()
+      ) {
+        return;
+      }
       dom.vlmTestStatus.textContent = `연결 성공! (${res.model} · ${res.elapsedMs}ms)`;
       showToast('VLM 연결 테스트 성공!');
     } catch (err) {
+      if (seq !== state.vlmTestSeq || activeId !== state.vlmSettings.activeProvider) return;
+      if (err instanceof VlmError && err.code === 'aborted') return;
       const msg = err instanceof Error ? err.message : String(err);
       dom.vlmTestStatus.textContent = `연결 실패: ${msg}`;
     } finally {
-      dom.btnVlmTest.disabled = false;
+      if (state.vlmTestAbort === controller) {
+        state.vlmTestAbort = null;
+      }
+      if (seq === state.vlmTestSeq) {
+        dom.btnVlmTest.disabled = false;
+      }
     }
   });
 

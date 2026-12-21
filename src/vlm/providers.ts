@@ -1,6 +1,6 @@
 import type { PreparedVlmImage } from './image-prepare';
-import { isLikelyRefusalText, type BuiltVlmPrompts } from './prompt-builder';
-import { normalizeVlmBaseUrl } from './storage';
+import type { BuiltVlmPrompts } from './prompt-builder';
+import { isLoopbackUrl, normalizeVlmBaseUrl } from './storage';
 import {
   VLM_PROVIDER_METAS,
   VlmError,
@@ -93,6 +93,7 @@ function classifyHttpError(
   bodyText: string,
   provider: VlmProviderId,
   apiKey?: string,
+  baseUrl?: string,
 ): VlmError {
   const detail = extractApiErrorMessage(bodyText, apiKey);
   const lower = `${bodyText} ${detail}`.toLowerCase();
@@ -103,11 +104,20 @@ function classifyHttpError(
     lower.includes('prohibited_content') ||
     lower.includes('safety_block') ||
     lower.includes('image_safety') ||
-    (status === 400 && lower.includes('safety'))
+    ((status === 400 || status === 403) &&
+      (lower.includes('moderation') || lower.includes('flagged') || lower.includes('safety')))
   ) {
     return new VlmError(
       'refusal',
       detail || '안전 정책으로 인해 이 이미지 요청이 차단되었습니다.',
+      { status, provider },
+    );
+  }
+
+  if (status === 403 && (VLM_PROVIDER_METAS[provider].kind === 'local' || (baseUrl && isLoopbackUrl(baseUrl)))) {
+    return new VlmError(
+      'network',
+      `로컬 VLM 서버가 확장 요청(Origin)을 차단했습니다 (HTTP 403). Ollama 사용 시 OLLAMA_ORIGINS="chrome-extension://*" 설정 또는 서버 재시작을 확인해 주세요.${detail ? ` (${detail})` : ''}`,
       { status, provider },
     );
   }
@@ -223,6 +233,7 @@ async function callGeminiVision(
   };
 
   let res: Response;
+  let rawBody: string;
   try {
     res = await fetchFn(endpoint, {
       method: 'POST',
@@ -233,13 +244,13 @@ async function callGeminiVision(
       body: JSON.stringify(body),
       signal: config.signal,
     });
+    rawBody = await res.text();
   } catch (err) {
     throw wrapNetworkError(err, config.provider);
   }
 
-  const rawBody = await res.text();
   if (!res.ok) {
-    throw classifyHttpError(res.status, rawBody, config.provider, apiKey);
+    throw classifyHttpError(res.status, rawBody, config.provider, apiKey, baseUrl);
   }
 
   let data: {
@@ -331,10 +342,10 @@ async function callOpenAiCompatibleVision(
   const endpoint = `${baseUrl}/chat/completions`;
   const headers = buildOpenAiHeaders(config.provider, apiKey);
 
-  const makePayload = (withJsonFormat: boolean) => ({
+  const makePayload = (opts: { withJsonFormat: boolean; withTemperature: boolean }) => ({
     model,
-    temperature: 0.3,
-    ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    ...(opts.withTemperature ? { temperature: 0.3 } : {}),
+    ...(opts.withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
     messages: [
       { role: 'system', content: prompts.systemPrompt },
       {
@@ -352,39 +363,48 @@ async function callOpenAiCompatibleVision(
     ],
   });
 
-  const preferJsonFormat =
+  let withJsonFormat =
     config.provider === 'openai' ||
     config.provider === 'openrouter' ||
     config.provider === 'ollama';
+  let withTemperature = true;
 
-  const sendRequest = async (withJsonFormat: boolean) => {
-    let res: Response;
+  const sendRequest = async () => {
     try {
-      res = await fetchFn(endpoint, {
+      const res = await fetchFn(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify(makePayload(withJsonFormat)),
+        body: JSON.stringify(makePayload({ withJsonFormat, withTemperature })),
         signal: config.signal,
       });
+      const rawBody = await res.text();
+      return { res, rawBody };
     } catch (err) {
       throw wrapNetworkError(err, config.provider);
     }
-    const rawBody = await res.text();
-    return { res, rawBody };
   };
 
-  let { res, rawBody } = await sendRequest(preferJsonFormat);
-  if (
-    !res.ok &&
-    preferJsonFormat &&
-    (res.status === 400 || res.status === 422) &&
-    /response_format|json_object|unsupported/i.test(rawBody)
-  ) {
-    ({ res, rawBody } = await sendRequest(false));
+  let { res, rawBody } = await sendRequest();
+  for (let attempt = 0; attempt < 2 && !res.ok && (res.status === 400 || res.status === 422); attempt += 1) {
+    let adjusted = false;
+    if (withJsonFormat && /response_format|json_object/i.test(rawBody)) {
+      withJsonFormat = false;
+      adjusted = true;
+    }
+    if (withTemperature && /temperature/i.test(rawBody)) {
+      withTemperature = false;
+      adjusted = true;
+    }
+    if (!adjusted && withJsonFormat && /unsupported/i.test(rawBody)) {
+      withJsonFormat = false;
+      adjusted = true;
+    }
+    if (!adjusted) break;
+    ({ res, rawBody } = await sendRequest());
   }
 
   if (!res.ok) {
-    throw classifyHttpError(res.status, rawBody, config.provider, apiKey);
+    throw classifyHttpError(res.status, rawBody, config.provider, apiKey, baseUrl);
   }
 
   let data: {
@@ -427,12 +447,6 @@ async function callOpenAiCompatibleVision(
     });
   }
 
-  if (isLikelyRefusalText(text)) {
-    throw new VlmError('refusal', '모델이 안전 정책으로 이 이미지 분석을 거절했습니다.', {
-      provider: config.provider,
-    });
-  }
-
   return { text };
 }
 
@@ -470,17 +484,18 @@ export async function listVlmModels(
 
   if (meta.apiFormat === 'gemini') {
     let res: Response;
+    let raw: string;
     try {
       res = await fetchFn(`${baseUrl}/models`, {
         method: 'GET',
         headers: { 'x-goog-api-key': apiKey },
         signal: config.signal,
       });
+      raw = await res.text();
     } catch (err) {
       throw wrapNetworkError(err, config.provider);
     }
-    const raw = await res.text();
-    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey, baseUrl);
     const data = JSON.parse(raw) as {
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
     };
@@ -520,17 +535,18 @@ export async function listVlmModels(
   }
 
   let res: Response;
+  let raw: string;
   try {
     res = await fetchFn(`${baseUrl}/models`, {
       method: 'GET',
       headers: buildOpenAiHeaders(config.provider, apiKey),
       signal: config.signal,
     });
+    raw = await res.text();
   } catch (err) {
     throw wrapNetworkError(err, config.provider);
   }
-  const raw = await res.text();
-  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey, baseUrl);
 
   const data = JSON.parse(raw) as { data?: Array<{ id?: string }> };
   return (data.data ?? [])
@@ -549,6 +565,7 @@ export async function testVlmConnection(
 
   if (meta.apiFormat === 'gemini') {
     let res: Response;
+    let raw: string;
     try {
       res = await fetchFn(`${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
@@ -562,31 +579,51 @@ export async function testVlmConnection(
         }),
         signal: config.signal,
       });
+      raw = await res.text();
     } catch (err) {
       throw wrapNetworkError(err, config.provider);
     }
-    const raw = await res.text();
-    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey, baseUrl);
     return { ok: true, elapsedMs: Date.now() - startedAt, model };
   }
 
-  let res: Response;
-  try {
-    res = await fetchFn(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: buildOpenAiHeaders(config.provider, apiKey),
-      body: JSON.stringify({
-        model,
-        max_tokens: 8,
-        temperature: 0,
-        messages: [{ role: 'user', content: 'Reply OK.' }],
-      }),
-      signal: config.signal,
-    });
-  } catch (err) {
-    throw wrapNetworkError(err, config.provider);
+  let useMaxCompletionTokens = false;
+  let includeTemperature = true;
+  const sendPing = async () => {
+    try {
+      const res = await fetchFn(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: buildOpenAiHeaders(config.provider, apiKey),
+        body: JSON.stringify({
+          model,
+          ...(useMaxCompletionTokens ? { max_completion_tokens: 16 } : { max_tokens: 8 }),
+          ...(includeTemperature ? { temperature: 0 } : {}),
+          messages: [{ role: 'user', content: 'Reply OK.' }],
+        }),
+        signal: config.signal,
+      });
+      const raw = await res.text();
+      return { res, raw };
+    } catch (err) {
+      throw wrapNetworkError(err, config.provider);
+    }
+  };
+
+  let { res, raw } = await sendPing();
+  for (let attempt = 0; attempt < 2 && !res.ok && (res.status === 400 || res.status === 422); attempt += 1) {
+    let adjusted = false;
+    if (!useMaxCompletionTokens && /max_tokens|max_completion_tokens/i.test(raw)) {
+      useMaxCompletionTokens = true;
+      adjusted = true;
+    }
+    if (includeTemperature && /temperature/i.test(raw)) {
+      includeTemperature = false;
+      adjusted = true;
+    }
+    if (!adjusted) break;
+    ({ res, raw } = await sendPing());
   }
-  const raw = await res.text();
-  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+
+  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey, baseUrl);
   return { ok: true, elapsedMs: Date.now() - startedAt, model };
 }

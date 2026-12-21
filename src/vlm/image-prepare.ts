@@ -136,7 +136,8 @@ async function decodeImageSource(
 
 /**
  * VLM API 전송 전 이미지를 장변 maxDimension 이하 JPEG(q=0.85)로 축소·압축한다.
- * 테스트 환경 등 Canvas/Bitmap 미지원 시 원본 base64로 안전 폴백한다.
+ * 실제 2D Canvas 지원 브라우저에서는 디코딩/재인코딩 실패 시 원본 무제한 전송을 차단하고 오류를 던진다.
+ * 2D Canvas 미지원 테스트 환경(Node/happy-dom)에서만 원본 base64로 폴백한다.
  */
 export async function prepareImageForVlm(
   dataUrl: string,
@@ -146,8 +147,7 @@ export async function prepareImageForVlm(
   const raw = parseBase64DataUrl(dataUrl);
   const originalBytes = estimateBase64Bytes(raw.base64);
 
-  const decoded = await decodeImageSource(dataUrl);
-  if (!decoded) {
+  if (!hasCanvas2dSupport()) {
     return {
       base64: raw.base64,
       mimeType: raw.mimeType,
@@ -156,6 +156,14 @@ export async function prepareImageForVlm(
       originalBytes,
       preparedBytes: originalBytes,
     };
+  }
+
+  const decoded = await decodeImageSource(dataUrl);
+  if (!decoded) {
+    throw new VlmError(
+      'invalid_config',
+      '이미지를 디코딩하지 못해 전송을 중단했습니다. 지원되는 이미지 형식인지 확인해 주세요.',
+    );
   }
 
   try {
@@ -210,14 +218,10 @@ export async function prepareImageForVlm(
       }
     }
 
-    return {
-      base64: raw.base64,
-      mimeType: raw.mimeType,
-      width: decoded.width,
-      height: decoded.height,
-      originalBytes,
-      preparedBytes: originalBytes,
-    };
+    throw new VlmError(
+      'invalid_config',
+      '이미지 리사이징·JPEG 인코딩에 실패해 전송을 중단했습니다.',
+    );
   } finally {
     decoded.close?.();
   }

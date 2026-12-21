@@ -211,9 +211,10 @@ function normalizeCategory(raw: unknown): VlmDetailCategory {
 }
 
 function normalizeDetailText(raw: string, style: VlmStyle): string {
+  // 실제 목록 마커("- ", "* ", "• ", "1. ", "2) ")만 제거해 "3/4 view", "45-degree", "2 star hairpins"의 앞 숫자를 보존한다.
   let text = raw
     .replace(/[\r\n]+/g, ' ')
-    .replace(/^[\s\-*•\d.)\]]+\s*/, '')
+    .replace(/^\s*(?:[-*•]+|\d+[.)])\s+/, '')
     .replace(/^["'`]+|["'`]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -246,8 +247,12 @@ export function isLikelyRefusalText(raw: string): boolean {
   return REFUSAL_PATTERNS.some((re) => re.test(trimmed));
 }
 
+function stripThinkBlocks(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
 function stripCodeFences(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = stripThinkBlocks(raw);
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fenced) return fenced[1].trim();
   const inlineFence = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
@@ -303,7 +308,7 @@ export function parseVlmDetailsResponse(
   rawText: string,
   opts: { style: VlmStyle; anchorTags?: readonly string[] },
 ): ParsedVlmDetails {
-  const trimmed = rawText.trim();
+  const trimmed = stripThinkBlocks(rawText);
   if (!trimmed) {
     throw new VlmError('invalid_response', 'VLM이 빈 응답을 반환했습니다.');
   }
@@ -351,10 +356,34 @@ export function parseVlmDetailsResponse(
           }
         }
       }
+    } else if (typeof parsed === 'object' && parsed !== null) {
+      // 소형 모델이 {"outfit": "...", "lighting": ["..."]} 형태의 카테고리 키 객체를 반환한 경우 지원
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        const lowerKey = key.trim().toLowerCase();
+        if (!VALID_CATEGORIES.has(lowerKey as VlmDetailCategory) && !(lowerKey in CATEGORY_ALIASES)) {
+          continue;
+        }
+        const cat = normalizeCategory(lowerKey);
+        if (typeof value === 'string' && value.trim()) {
+          rawEntries.push({ category: cat, text: value });
+        } else if (Array.isArray(value)) {
+          for (const item of value) {
+            if (typeof item === 'string' && item.trim()) {
+              rawEntries.push({ category: cat, text: item });
+            }
+          }
+        }
+      }
     }
-  }
 
-  if (rawEntries.length === 0) {
+    // JSON 파싱에 성공했으나 유효 항목이 0개면 원시 JSON을 텍스트 칩으로 복사하지 않고 오류로 처리한다.
+    if (rawEntries.length === 0) {
+      throw new VlmError(
+        'invalid_response',
+        'VLM이 추가할 보강 디테일을 반환하지 않았습니다.',
+      );
+    }
+  } else {
     if (isLikelyRefusalText(trimmed)) {
       throw new VlmError(
         'refusal',

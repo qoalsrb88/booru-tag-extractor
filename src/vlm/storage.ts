@@ -28,7 +28,7 @@ function isValidMaxDimension(value: unknown): value is VlmMaxDimension {
   return value === 768 || value === 1024 || value === 1536;
 }
 
-/** http/https 스킴 및 기본 형식 검증. 안전한 정규화 URL 또는 null 반환 */
+/** http/https 스킴 및 기본 형식 검증. 쿼리·프래그먼트·자격증명 URL은 차단한다. */
 export function normalizeVlmBaseUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return null;
@@ -38,6 +38,9 @@ export function normalizeVlmBaseUrl(raw: string): string | null {
       return null;
     }
     if (parsed.username || parsed.password) {
+      return null;
+    }
+    if (parsed.search || parsed.hash) {
       return null;
     }
     return parsed.toString().replace(/\/+$/, '');
@@ -139,6 +142,18 @@ export async function saveVlmSecrets(secrets: VlmSecrets): Promise<void> {
   });
 }
 
+/** VLM 일반 설정과 API 키를 단일 chrome.storage.local.set 호출로 원자 저장한다. */
+export async function saveVlmSettingsAndSecrets(
+  settings: VlmSettings,
+  secrets: VlmSecrets,
+): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.VLM_SETTINGS]: mergeVlmSettings(settings),
+    [STORAGE_KEYS.VLM_SECRETS]: mergeVlmSecrets(secrets),
+  });
+}
+
 export function isProviderConfigured(
   providerId: VlmProviderId,
   settings: VlmSettings,
@@ -155,24 +170,20 @@ export function isProviderConfigured(
   return true;
 }
 
-/** 클라우드 안전 필터 거절 시 재시도할 수 있는 로컬 백엔드 후보를 찾는다. */
+/** 클라우드 안전 필터 거절 시 재시도할 수 있는 실제 로컬(루프백) 백엔드 후보를 찾는다. */
 export function findConfiguredLocalFallbackProvider(
   currentProvider: VlmProviderId,
   settings: VlmSettings,
   secrets: VlmSecrets,
 ): VlmProviderId | null {
-  const currentMeta = VLM_PROVIDER_METAS[currentProvider];
-  if (currentMeta.kind === 'local') return null;
+  const currentUrl = settings.profiles[currentProvider]?.baseUrl ?? '';
+  if (isLoopbackUrl(currentUrl)) return null;
 
-  const candidates: VlmProviderId[] = ['ollama', 'lmstudio'];
-  if (
-    currentProvider !== 'custom' &&
-    isLoopbackUrl(settings.profiles.custom.baseUrl)
-  ) {
-    candidates.push('custom');
-  }
-
+  const candidates: VlmProviderId[] = ['ollama', 'lmstudio', 'custom'];
   for (const id of candidates) {
+    if (id === currentProvider) continue;
+    const url = settings.profiles[id]?.baseUrl ?? '';
+    if (!isLoopbackUrl(url)) continue;
     if (isProviderConfigured(id, settings, secrets)) {
       return id;
     }
