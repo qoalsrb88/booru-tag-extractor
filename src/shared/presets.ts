@@ -131,12 +131,50 @@ const SEMANTIC_MAIN_FALLBACK_RANK: Record<SemanticMainCategory, number> = {
   unknown: SEMANTIC_PRIMARY_RANK.get('unknown') ?? 111,
 };
 
+export function createEmptyClassificationMap(): TagClassificationMap {
+  return Object.create(null) as TagClassificationMap;
+}
+
+/** 카테고리와 정규화 태그명을 결합한 안전한 캐시 키 (프로토타입 키·카테고리 충돌 방지) */
+export function makeClassificationKey(category: TagCategory, normalizedName: string): string {
+  return `${category}:${normalizedName}`;
+}
+
+export function lookupClassification(
+  map: TagClassificationMap | undefined,
+  category: TagCategory,
+  normalizedName: string,
+): TagSemanticInfo | undefined {
+  if (!map) return undefined;
+  const typedKey = makeClassificationKey(category, normalizedName);
+  if (Object.prototype.hasOwnProperty.call(map, typedKey)) {
+    return map[typedKey];
+  }
+  if (Object.prototype.hasOwnProperty.call(map, normalizedName)) {
+    return map[normalizedName];
+  }
+  return undefined;
+}
+
+export function hasClassification(
+  map: TagClassificationMap | undefined,
+  category: TagCategory,
+  normalizedName: string,
+): boolean {
+  return lookupClassification(map, category, normalizedName) !== undefined;
+}
+
 export function isValidExtractionPreset(value: unknown): value is ExtractionPresetId {
-  return typeof value === 'string' && value in EXTRACTION_PRESET_MAP;
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(EXTRACTION_PRESET_MAP, value)
+  );
 }
 
 export function getPresetLabel(id: ExtractionPresetId): string {
-  return EXTRACTION_PRESET_MAP[id]?.label ?? EXTRACTION_PRESET_MAP['character-design'].label;
+  return Object.prototype.hasOwnProperty.call(EXTRACTION_PRESET_MAP, id)
+    ? EXTRACTION_PRESET_MAP[id].label
+    : EXTRACTION_PRESET_MAP['character-design'].label;
 }
 
 export function toSemanticMain(primary: string): SemanticMainCategory {
@@ -173,8 +211,24 @@ function isPrimaryOrSub(primary: string, main: SemanticMainCategory): boolean {
 }
 
 /**
+ * 표시와 복사가 동일한 규칙으로 태그의 시맨틱 분류를 결정한다.
+ * - packAvailable === false(팩 미탑재 확정)일 때만 undefined를 반환해 general 폴백을 허용한다.
+ * - 그 외 시맨틱 모드에서 아직 분류 맵에 없는 태그는 fallbackClassifyTag(unknown/1차 카테고리)로 처리해
+ *   화면(제외됨)과 복사 결과가 절대 어긋나지 않게 한다.
+ */
+export function resolveSemanticForPreset(
+  tag: Pick<TagItem, 'category'>,
+  classifications: TagClassificationMap | undefined,
+  normalizedName: string,
+  packAvailable: boolean,
+): TagSemanticInfo | undefined {
+  if (!packAvailable) return undefined;
+  return lookupClassification(classifications, tag.category, normalizedName) ?? fallbackClassifyTag(tag.category);
+}
+
+/**
  * 단일 태그가 현재 추출 프리셋 규칙을 통과하는지 판정한다.
- * - `semantic`이 undefined면 팩 미로드 폴백 모드로 동작한다.
+ * - `semantic`이 undefined면 팩 미탑재 확정 폴백 모드로 동작한다.
  */
 export function matchesExtractionPreset(
   tag: Pick<TagItem, 'category'>,
@@ -190,7 +244,7 @@ export function matchesExtractionPreset(
     return Boolean(settings.enabledCategories[tag.category]);
   }
 
-  // 팩이 아직 로드되지 않은 안전 폴백: Booru 1차 카테고리 기준 최소 보호
+  // 팩이 없는 환경의 안전 폴백: Booru 1차 카테고리 기준 최소 보호
   if (!semantic) {
     return tag.category === 'general';
   }
@@ -256,8 +310,12 @@ export function sortTagsBySemanticOrder(
   normalizeFn: (name: string) => string,
 ): TagItem[] {
   return [...tags].sort((a, b) => {
-    const infoA = classifications[normalizeFn(a.name)] ?? fallbackClassifyTag(a.category);
-    const infoB = classifications[normalizeFn(b.name)] ?? fallbackClassifyTag(b.category);
+    const infoA =
+      lookupClassification(classifications, a.category, normalizeFn(a.name)) ??
+      fallbackClassifyTag(a.category);
+    const infoB =
+      lookupClassification(classifications, b.category, normalizeFn(b.name)) ??
+      fallbackClassifyTag(b.category);
     const rankDiff = getSemanticRank(infoA.primary) - getSemanticRank(infoB.primary);
     if (rankDiff !== 0) return rankDiff;
     if (a.confidence !== undefined && b.confidence !== undefined) {

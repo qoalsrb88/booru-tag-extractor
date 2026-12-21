@@ -1,6 +1,10 @@
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../shared/constants';
 import type { ClassifyTagsResponse, RuntimeMessage } from '../shared/messages';
-import { getPresetLabel } from '../shared/presets';
+import {
+  createEmptyClassificationMap,
+  getPresetLabel,
+  hasClassification,
+} from '../shared/presets';
 import { loadSettings, mergeSettings } from '../shared/storage';
 import { buildCopyText, filterTagsForCopy, normalizeTagName } from '../shared/tag-format';
 import type {
@@ -370,27 +374,32 @@ export function initBooruQuickCopy(
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   const buttonResetTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
   const postTagsCache = new Map<string, TagItem[]>();
-  const tagClassifications: TagClassificationMap = {};
+  const tagClassifications = createEmptyClassificationMap();
   let hasClassifications = false;
+  let packUnavailable = false;
   let pendingPostPrefetch: Promise<void> | null = null;
 
   function hasMissingClassifications(tags: readonly TagItem[]): boolean {
-    if (settings.extractionPreset === 'raw-all') return false;
+    if (settings.extractionPreset === 'raw-all' || packUnavailable) return false;
     for (const t of tags) {
       const norm = normalizeTagName(t.name);
-      if (norm && !(norm in tagClassifications)) return true;
+      if (norm && !hasClassification(tagClassifications, t.category, norm)) return true;
     }
     return false;
   }
 
   async function ensureClassified(tags: readonly TagItem[]): Promise<void> {
-    if (settings.extractionPreset === 'raw-all' || tags.length === 0) return;
+    if (settings.extractionPreset === 'raw-all' || packUnavailable || tags.length === 0) return;
     const missing: TagItem[] = [];
     const seen = new Set<string>();
     for (const t of tags) {
       const norm = normalizeTagName(t.name);
-      if (!norm || seen.has(norm) || norm in tagClassifications) continue;
-      seen.add(norm);
+      if (!norm) continue;
+      const dedupeKey = `${t.category}:${norm}`;
+      if (seen.has(dedupeKey) || hasClassification(tagClassifications, t.category, norm)) {
+        continue;
+      }
+      seen.add(dedupeKey);
       missing.push(t);
     }
     if (missing.length === 0) return;
@@ -398,8 +407,12 @@ export function initBooruQuickCopy(
     const mapped = await classifyTagsFn(missing);
     const keys = Object.keys(mapped);
     if (keys.length > 0) {
-      Object.assign(tagClassifications, mapped);
+      for (const k of keys) {
+        tagClassifications[k] = mapped[k];
+      }
       hasClassifications = true;
+    } else if (!hasClassifications) {
+      packUnavailable = true;
     }
   }
 
@@ -512,10 +525,16 @@ export function initBooruQuickCopy(
     defaultLabel: string,
     contextLabel: string,
   ): Promise<void> {
-    const filterOpts = hasClassifications ? { classifications: tagClassifications } : undefined;
+    const filterOpts = hasClassifications
+      ? { classifications: tagClassifications, packAvailable: true }
+      : { packAvailable: false };
     const filtered = filterTagsForCopy(tags, settings, EMPTY_DISABLED_SET, filterOpts);
     const copyText = buildCopyText(tags, settings, EMPTY_DISABLED_SET, filterOpts);
-    const presetLabel = getPresetLabel(settings.extractionPreset);
+    const basePresetLabel = getPresetLabel(settings.extractionPreset);
+    const presetLabel =
+      settings.extractionPreset !== 'raw-all' && !hasClassifications
+        ? `${basePresetLabel} (폴백)`
+        : basePresetLabel;
 
     if (!copyText || filtered.length === 0) {
       setButtonVisual(doc, btn, 'error', '태그 0개');
@@ -570,8 +589,12 @@ export function initBooruQuickCopy(
 
       const ctxLabel = parsed.postId ? `#${parsed.postId}` : '';
 
-      // 프리패치가 이미 완료됐거나 raw-all이면 await 없이 동기 틱에서 즉시 클립보드 복사 시작
-      if (settings.extractionPreset === 'raw-all' || !pendingPostPrefetch) {
+      // 프리패치가 이미 완료되고 미분류 태그가 없거나 raw-all이면 await 없이 동기 틱에서 즉시 클립보드 복사 시작
+      if (
+        settings.extractionPreset === 'raw-all' ||
+        packUnavailable ||
+        (!pendingPostPrefetch && !hasMissingClassifications(parsed.tags))
+      ) {
         void copyTagsList(btn, parsed.tags, defaultLabel, ctxLabel);
         return;
       }

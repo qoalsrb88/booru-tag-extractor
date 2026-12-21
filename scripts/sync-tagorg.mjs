@@ -13,6 +13,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -64,7 +65,7 @@ function findPackFile(sourceRoot) {
   );
 }
 
-function main() {
+async function main() {
   const { source: cliSource } = parseCliArgs(process.argv.slice(2));
   const sourceRoot = resolveTagOrgSource(cliSource);
   const coreSrc = resolve(sourceRoot, 'extension/engine/core.js');
@@ -74,16 +75,13 @@ function main() {
   const coreRaw = readFileSync(coreSrc, 'utf8').replace(/\r\n/g, '\n');
   const coreBuf = Buffer.from(coreRaw, 'utf8');
 
-  // 2) tagpack.json.gz 읽기 및 스키마 무결성 검증
+  // 2) tagpack.json.gz 읽기 및 실제 core.js TagPack 생성자로 스키마·columns 완전 검증
   const packGz = readFileSync(packSrc);
   const packJson = JSON.parse(gunzipSync(packGz).toString('utf8'));
-  if (packJson.format !== 'tagorg-pack' || packJson.schema !== 1) {
-    throw new Error(
-      `지원하지 않는 태그 팩 형식입니다: format=${packJson.format}, schema=${packJson.schema}`,
-    );
-  }
-  if (!Array.isArray(packJson.tags) || packJson.tags.length === 0) {
-    throw new Error('tagpack.json.gz에 tags 데이터가 비어 있습니다.');
+  const { TagPack } = await import(pathToFileURL(coreSrc).href);
+  const verifiedPack = new TagPack(packJson);
+  if (!verifiedPack || verifiedPack.size === 0) {
+    throw new Error('tagpack.json.gz에 유효한 tags 데이터가 비어 있습니다.');
   }
 
   // 3) 대상 경로에 복사
@@ -122,4 +120,4 @@ function main() {
   console.log(`   - info:    public/data/pack_info.json`);
 }
 
-main();
+await main();

@@ -28,9 +28,13 @@ import type {
   ScanImagesResponse,
 } from '../shared/messages';
 import {
+  createEmptyClassificationMap,
   fallbackClassifyTag,
   getPresetLabel,
+  hasClassification,
+  lookupClassification,
   matchesExtractionPreset,
+  resolveSemanticForPreset,
   sortTagsBySemanticOrder,
 } from '../shared/presets';
 import { clampPreviewHeight, loadSettings, saveSettings } from '../shared/storage';
@@ -61,7 +65,6 @@ import type {
   ScannedImage,
   SemanticMainCategory,
   TagCategory,
-  TagClassificationMap,
   TagItem,
 } from '../shared/types';
 
@@ -103,10 +106,12 @@ const state = {
   disabledTags: new Set<string>(),
   /** 프리셋 제외 규칙을 덮어써 사용자가 예외 포함한 정규화 태그명 집합 */
   includedOverrides: new Set<string>(),
-  /** TagOrganizer 시맨틱 분류 캐시 (정규화 태그명 -> 분류) */
-  classifications: {} as TagClassificationMap,
+  /** TagOrganizer 시맨틱 분류 캐시 (프로토타입 안전 null-prototype 객체) */
+  classifications: createEmptyClassificationMap(),
   /** TagPack 사용 가능 여부 (null=미확인, true=로드됨, false=미탑재 폴백) */
   tagPackAvailable: null as boolean | null,
+  /** 진행 중인 CLASSIFY_TAGS 요청 수 (분류 완료 전 미완성 시맨틱 복사 방지) */
+  classifyingCount: 0,
   /** 하단 '프리셋으로 제외됨' 접이식 열림 상태 유지 */
   excludedSectionOpen: false,
   loadedModel: null as LoadedModelInfo | null,
@@ -395,26 +400,41 @@ function syncPresetControlsUi(): void {
   dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
 }
 
-let classifyReqSeq = 0;
+function hasUnclassifiedActiveTags(tags: readonly TagItem[]): boolean {
+  for (const t of tags) {
+    const norm = normalizeTagName(t.name);
+    if (norm && !hasClassification(state.classifications, t.category, norm)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** 현재 활성 태그 중 아직 분류되지 않은 태그를 Service Worker(TagPack)에 요청해 캐시한다. */
 async function ensureActiveTagsClassified(): Promise<void> {
   const tags = getActiveTagList();
   if (tags.length === 0) return;
+  if (state.tagPackAvailable === false) return;
 
   const missing: { name: string; category: TagCategory }[] = [];
   const seen = new Set<string>();
   for (const t of tags) {
     const norm = normalizeTagName(t.name);
-    if (!norm || seen.has(norm) || norm in state.classifications) continue;
-    seen.add(norm);
+    if (!norm) continue;
+    const dedupeKey = `${t.category}:${norm}`;
+    if (seen.has(dedupeKey) || hasClassification(state.classifications, t.category, norm)) {
+      continue;
+    }
+    seen.add(dedupeKey);
     missing.push({ name: t.name, category: t.category });
   }
   if (missing.length === 0) return;
 
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
 
-  const reqId = ++classifyReqSeq;
+  const genAtStart = state.targetGen;
+  state.classifyingCount += 1;
+  renderTagsAndFooter();
   try {
     const res = (await chrome.runtime.sendMessage({
       type: 'CLASSIFY_TAGS',
@@ -423,13 +443,22 @@ async function ensureActiveTagsClassified(): Promise<void> {
     if (!res?.ok) return;
     state.tagPackAvailable = res.packLoaded;
     if (res.packLoaded && res.classifications) {
-      Object.assign(state.classifications, res.classifications);
-    }
-    if (reqId === classifyReqSeq) {
-      renderTagsAndFooter();
+      for (const key of Object.keys(res.classifications)) {
+        state.classifications[key] = res.classifications[key];
+      }
+    } else if (!res.packLoaded && state.settings.extractionPreset !== 'raw-all') {
+      showBanner(
+        'warn',
+        '분류 팩(data/tagpack.json.gz)이 없어 기본 폴백 모드로 동작합니다. 릴리스 패키지 또는 sync:tagorg를 확인해 주세요.',
+      );
     }
   } catch {
-    // Service Worker 미응답 시 안전 폴백 유지
+    // Service Worker 미응답 시 기존 상태 유지
+  } finally {
+    state.classifyingCount = Math.max(0, state.classifyingCount - 1);
+    if (genAtStart === state.targetGen || Object.keys(state.classifications).length > 0) {
+      renderTagsAndFooter();
+    }
   }
 }
 
@@ -622,8 +651,16 @@ function createTagChipElement(
 function renderTagsAndFooter(): void {
   const activeTags = getActiveTagList();
   const blacklistSet = buildBlacklistSet(state.settings.blacklist);
-  const hasClassifications = Object.keys(state.classifications).length > 0;
-  const useSemanticView = state.settings.extractionPreset !== 'raw-all' && hasClassifications;
+  const isSemanticPreset = state.settings.extractionPreset !== 'raw-all';
+  const packAvailable =
+    state.tagPackAvailable === true ||
+    (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+  const waitingForClassification =
+    isSemanticPreset &&
+    state.tagPackAvailable !== false &&
+    state.classifyingCount > 0 &&
+    hasUnclassifiedActiveTags(activeTags);
+  const useSemanticView = isSemanticPreset && packAvailable;
 
   dom.tagGroups.replaceChildren();
   if (activeTags.length === 0) {
@@ -643,7 +680,9 @@ function renderTagsAndFooter(): void {
 
     for (const tag of activeTags) {
       const norm = normalizeTagName(tag.name);
-      const semantic = state.classifications[norm] ?? fallbackClassifyTag(tag.category);
+      const semantic =
+        resolveSemanticForPreset(tag, state.classifications, norm, true) ??
+        fallbackClassifyTag(tag.category);
       const passesPreset = matchesExtractionPreset(tag, semantic, state.settings);
       const isOverrideInclude = state.includedOverrides.has(norm);
 
@@ -677,7 +716,9 @@ function renderTagsAndFooter(): void {
 
       for (const tag of list) {
         const norm = normalizeTagName(tag.name);
-        const semantic = state.classifications[norm] ?? fallbackClassifyTag(tag.category);
+        const semantic =
+          lookupClassification(state.classifications, tag.category, norm) ??
+          fallbackClassifyTag(tag.category);
         const isBlacklisted = blacklistSet.has(norm);
         const isOverrideInclude =
           state.includedOverrides.has(norm) &&
@@ -733,7 +774,9 @@ function renderTagsAndFooter(): void {
       chipList.className = 'tag-chip-list';
       for (const tag of sortedExcluded) {
         const norm = normalizeTagName(tag.name);
-        const semantic = state.classifications[norm] ?? fallbackClassifyTag(tag.category);
+        const semantic =
+          lookupClassification(state.classifications, tag.category, norm) ??
+          fallbackClassifyTag(tag.category);
         const isBlacklisted = blacklistSet.has(norm);
         chipList.appendChild(
           createTagChipElement(tag, {
@@ -803,8 +846,19 @@ function renderTagsAndFooter(): void {
     }
   }
 
+  if (waitingForClassification) {
+    dom.copyCount.textContent = '분류 중…';
+    dom.copyPreview.value = '';
+    dom.copyPreview.placeholder = 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...';
+    dom.copyBoxCard.classList.remove('has-tags');
+    dom.btnCopy.disabled = true;
+    return;
+  }
+
+  dom.copyPreview.placeholder = '복사할 태그가 없습니다.';
   const filterOpts = {
-    classifications: hasClassifications ? state.classifications : undefined,
+    classifications: packAvailable ? state.classifications : undefined,
+    packAvailable,
     includedNames: state.includedOverrides,
   };
   const copyTags = filterTagsForCopy(activeTags, state.settings, state.disabledTags, filterOpts);
@@ -1377,29 +1431,29 @@ function loadDemoPreviewIfRequested(): boolean {
     { name: 'halo', category: 'general', confidence: 0.74, source: 'ai' },
     { name: 'general', category: 'rating', confidence: 0.98, source: 'ai' },
   ];
-  state.classifications = {
-    mika_pikazo: { primary: 'style/artist', main: 'style' },
-    blue_archive: { primary: 'series', main: 'series' },
-    'alice_(blue_archive)': { primary: 'subject/character', main: 'subject' },
-    '1girl': { primary: 'subject/count', main: 'subject' },
-    solo: { primary: 'subject/count', main: 'subject' },
-    cat_girl: { primary: 'subject/species', main: 'subject' },
-    long_hair: { primary: 'body/hair', main: 'body' },
-    blue_eyes: { primary: 'body/eyes', main: 'body' },
-    halo: { primary: 'body/features', main: 'body' },
-    hair_ribbon: { primary: 'clothes/hair_acc', main: 'clothes' },
-    school_uniform: { primary: 'clothes/onepiece', main: 'clothes' },
-    pleated_skirt: { primary: 'clothes/bottom', main: 'clothes' },
-    thighhighs: { primary: 'clothes/legwear', main: 'clothes' },
-    sword: { primary: 'object/weapon', main: 'object' },
-    standing: { primary: 'action/posture', main: 'action' },
-    upper_body: { primary: 'composition/framing', main: 'composition' },
-    looking_at_viewer: { primary: 'action/gaze', main: 'action' },
-    smile: { primary: 'action/expression', main: 'action' },
-    simple_background: { primary: 'background/bg_type', main: 'background' },
-    highres: { primary: 'meta/quality', main: 'meta' },
-    general: { primary: 'meta/rating_tag', main: 'meta' },
-  };
+  state.classifications = Object.assign(createEmptyClassificationMap(), {
+    'artist:mika_pikazo': { primary: 'style/artist', main: 'style' },
+    'copyright:blue_archive': { primary: 'series', main: 'series' },
+    'character:alice_(blue_archive)': { primary: 'subject/character', main: 'subject' },
+    'general:1girl': { primary: 'subject/count', main: 'subject' },
+    'general:solo': { primary: 'subject/count', main: 'subject' },
+    'general:cat_girl': { primary: 'subject/species', main: 'subject' },
+    'general:long_hair': { primary: 'body/hair', main: 'body' },
+    'general:blue_eyes': { primary: 'body/eyes', main: 'body' },
+    'general:halo': { primary: 'body/features', main: 'body' },
+    'general:hair_ribbon': { primary: 'clothes/hair_acc', main: 'clothes' },
+    'general:school_uniform': { primary: 'clothes/onepiece', main: 'clothes' },
+    'general:pleated_skirt': { primary: 'clothes/bottom', main: 'clothes' },
+    'general:thighhighs': { primary: 'clothes/legwear', main: 'clothes' },
+    'general:sword': { primary: 'object/weapon', main: 'object' },
+    'general:standing': { primary: 'action/posture', main: 'action' },
+    'general:upper_body': { primary: 'composition/framing', main: 'composition' },
+    'general:looking_at_viewer': { primary: 'action/gaze', main: 'action' },
+    'general:smile': { primary: 'action/expression', main: 'action' },
+    'general:simple_background': { primary: 'background/bg_type', main: 'background' },
+    'meta:highres': { primary: 'meta/quality', main: 'meta' },
+    'rating:general': { primary: 'meta/rating_tag', main: 'meta' },
+  });
   state.tagPackAvailable = true;
   state.aiElapsedMs = 142;
   state.aiBackendUsed = 'webgpu';
@@ -1477,6 +1531,7 @@ function bindEvents(): void {
       state.compareView = (btn.dataset.view as CompareViewMode) || 'booru';
       renderTargetCard();
       renderTagsAndFooter();
+      void ensureActiveTagsClassified();
     });
   }
 
@@ -1549,9 +1604,12 @@ function bindEvents(): void {
   let copyBtnTimer: number | null = null;
   dom.btnCopy.addEventListener('click', async () => {
     const activeTags = getActiveTagList();
-    const hasClassifications = Object.keys(state.classifications).length > 0;
+    const packAvailable =
+      state.tagPackAvailable === true ||
+      (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
     const text = buildCopyText(activeTags, state.settings, state.disabledTags, {
-      classifications: hasClassifications ? state.classifications : undefined,
+      classifications: packAvailable ? state.classifications : undefined,
+      packAvailable,
       includedNames: state.includedOverrides,
     });
     if (!text) return;

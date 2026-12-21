@@ -174,10 +174,10 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     const classifications = classifyTagsWithPack(SAMPLE_TAGS, pack);
 
     // guess로 추정된 신조어 의상 태그 확인
-    expect(classifications['neon_cyber_dress']?.primary).toBe('clothes/onepiece');
-    expect(classifications['neon_cyber_dress']?.guessed).toBe(true);
+    expect(classifications['general:neon_cyber_dress']?.primary).toBe('clothes/onepiece');
+    expect(classifications['general:neon_cyber_dress']?.guessed).toBe(true);
     // DB에 없는 신작 캐릭터도 Booru 1차 카테고리로 보호
-    expect(classifications['brand_new_char_2026']?.primary).toBe('subject/character');
+    expect(classifications['character:brand_new_char_2026']?.primary).toBe('subject/character');
 
     const baseDesign = buildCopyText(SAMPLE_TAGS, structuredClone(DEFAULT_SETTINGS), new Set(), {
       classifications,
@@ -303,38 +303,140 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
 
     const btn = doc.querySelector<HTMLButtonElement>('.bte-post-btn')!;
     expect(btn.title).toContain('캐릭터 디자인');
+    // 프리패치 완료 상태에서는 await 없이 클릭 반환 직후(동기 틱) 즉시 copyTextFn이 호출되어야 한다
     btn.click();
-    await new Promise((r) => setTimeout(r, 0));
-
     expect(copied).toEqual(['long hair, school uniform']);
+    await new Promise((r) => setTimeout(r, 0));
     expect(toasts[0]).toContain('2개 태그 복사됨 · 캐릭터 디자인 (#999)');
+
+    // DOM에 새 태그(standing)가 동적으로 추가된 직후 클릭해도 미분류 폴백으로 누출되지 않는다
+    const newLi = doc.createElement('li');
+    newLi.setAttribute('data-tag-name', 'bag');
+    const newA = doc.createElement('a');
+    newA.className = 'search-tag';
+    newA.textContent = 'bag';
+    newLi.appendChild(newA);
+    doc.querySelector('.general-tag-list')!.appendChild(newLi);
+
+    btn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(copied[1]).toBe('long hair, school uniform');
     ctrl!.destroy();
   });
 
-  it('실제 동기화된 public/data/tagpack.json.gz가 있으면 실데이터 분류와 프리셋 추출을 검증한다', () => {
-    const packPath = resolve(process.cwd(), 'public/data/tagpack.json.gz');
-    if (!existsSync(packPath)) return;
+  it('constructor/toString 프로토타입 키 태그와 동일 이름의 다중 카테고리 충돌을 안전하게 처리한다', () => {
+    const pack = createMiniTestPack();
+    const edgeTags: TagItem[] = [
+      { name: 'constructor', category: 'general' },
+      { name: 'toString', category: 'general' },
+      { name: 'long_hair', category: 'character' },
+      { name: 'long_hair', category: 'general' },
+      { name: 'school_uniform', category: 'general' },
+    ];
+    const classifications = classifyTagsWithPack(edgeTags, pack);
+    expect(classifications['character:long_hair']?.primary).toBe('subject/character');
+    expect(classifications['general:long_hair']?.primary).toBe('body/hair');
 
-    const json = JSON.parse(gunzipSync(readFileSync(packPath)).toString('utf8'));
-    const realPack = createTagPackFromData(json);
-    const classifications = classifyTagsWithPack(SAMPLE_TAGS, realPack);
-
-    const text = buildCopyText(SAMPLE_TAGS, structuredClone(DEFAULT_SETTINGS), new Set(), {
+    // 프로토타입 키가 들어와도 예외 없이 필터링
+    const out = buildCopyText(edgeTags, structuredClone(DEFAULT_SETTINGS), new Set(), {
       classifications,
+      packAvailable: true,
     });
-    expect(text).toContain('cat girl');
-    expect(text).toContain('long hair');
-    expect(text).toContain('blue eyes');
-    expect(text).toContain('hair ribbon');
-    expect(text).toContain('school uniform');
-    expect(text).toContain('thighhighs');
-    expect(text).not.toContain('1girl');
-    expect(text).not.toContain('solo');
-    expect(text).not.toContain('standing');
-    expect(text).not.toContain('upper body');
-    expect(text).not.toContain('smile');
-    expect(text).not.toContain('mika pikazo');
-    expect(text).not.toContain('alice');
-    expect(text).not.toContain('highres');
+    expect(out).toBe('long hair, school uniform');
+
+    // packAvailable=true에서 분류 맵에 없는 신규 general 태그는 캐릭터 디자인에서 누출되지 않는다
+    const partial = filterTagsForCopy(
+      [
+        { name: 'long_hair', category: 'general' },
+        { name: 'unfetched_standing_tag', category: 'general' },
+      ],
+      structuredClone(DEFAULT_SETTINGS),
+      new Set(),
+      { classifications, packAvailable: true },
+    );
+    expect(partial.map((t) => t.name)).toEqual(['long_hair']);
   });
+
+  it('검색 썸네일 퀵 복사 버튼도 시맨틱 프리셋(캐릭터 디자인)과 분류 캐시를 적용한다', async () => {
+    const pack = createMiniTestPack();
+    const doc = new DOMParser().parseFromString(
+      `<html><body>
+        <div class="posts-container">
+          <article class="post-preview" data-id="701" data-tags="1girl long_hair school_uniform" data-rating="g">
+            <a class="post-preview-link" href="/posts/701"><img src="/t/701.jpg" /></a>
+          </article>
+        </div>
+      </body></html>`,
+      'text/html',
+    );
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          id: 701,
+          tag_string_artist: 'mika_pikazo',
+          tag_string_general: '1girl standing long_hair school_uniform',
+          rating: 'g',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const classifyMock = vi.fn(async (tags: readonly TagItem[]) =>
+      classifyTagsWithPack(tags, pack),
+    );
+    const copied: string[] = [];
+
+    const ctrl = initBooruQuickCopy({
+      doc,
+      url: 'https://danbooru.donmai.us/posts',
+      syncBatch: true,
+      fetchFn: fetchMock as unknown as typeof fetch,
+      classifyTagsFn: classifyMock,
+      loadSettingsFn: async () => structuredClone(DEFAULT_SETTINGS),
+      copyTextFn: async (text) => {
+        copied.push(text);
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const btn = doc.querySelector<HTMLButtonElement>('.bte-card-btn')!;
+    btn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(copied[0]).toBe('long hair, school uniform');
+    expect(classifyMock).toHaveBeenCalledTimes(1);
+
+    // 재클릭 시 태그·분류 모두 캐시 적중으로 동기 틱 복사 + 추가 분류 요청 0회
+    btn.click();
+    expect(copied[1]).toBe('long hair, school uniform');
+    expect(classifyMock).toHaveBeenCalledTimes(1);
+    ctrl!.destroy();
+  });
+
+  const realPackPath = resolve(process.cwd(), 'public/data/tagpack.json.gz');
+  it.skipIf(!existsSync(realPackPath))(
+    '실제 동기화된 public/data/tagpack.json.gz로 실데이터 분류와 프리셋 추출을 검증한다',
+    () => {
+      const json = JSON.parse(gunzipSync(readFileSync(realPackPath)).toString('utf8'));
+      const realPack = createTagPackFromData(json);
+      const classifications = classifyTagsWithPack(SAMPLE_TAGS, realPack);
+
+      const text = buildCopyText(SAMPLE_TAGS, structuredClone(DEFAULT_SETTINGS), new Set(), {
+        classifications,
+        packAvailable: true,
+      });
+      expect(text).toContain('cat girl');
+      expect(text).toContain('long hair');
+      expect(text).toContain('blue eyes');
+      expect(text).toContain('hair ribbon');
+      expect(text).toContain('school uniform');
+      expect(text).toContain('thighhighs');
+      expect(text).not.toContain('1girl');
+      expect(text).not.toContain('solo');
+      expect(text).not.toContain('standing');
+      expect(text).not.toContain('upper body');
+      expect(text).not.toContain('smile');
+      expect(text).not.toContain('mika pikazo');
+      expect(text).not.toContain('alice');
+      expect(text).not.toContain('highres');
+    },
+  );
 });

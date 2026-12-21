@@ -167,13 +167,32 @@ for (const file of ['업데이트.bat', 'update.ps1', '사용법.txt']) {
   copyFileSync(src, resolve(STAGE_DIR, file));
 }
 
-// 3. 스테이징 결과 무결성 검사 (모델 파일 0건 + 필수 진입점 존재 + TagOrganizer 분류 팩 존재)
+// 3. 스테이징 결과 무결성 검사 (모델 파일 0건 + 필수 진입점 존재 + TagOrganizer 분류 팩·해시 검증)
 assertNoModelFiles(STAGE_DIR);
 assertManifestEntrypoints(STAGE_DIR, distManifest);
-if (!existsSync(resolve(STAGE_DIR, 'data/tagpack.json.gz'))) {
+const stagedPackPath = resolve(STAGE_DIR, 'data/tagpack.json.gz');
+const stagedInfoPath = resolve(STAGE_DIR, 'data/pack_info.json');
+if (!existsSync(stagedPackPath) || !existsSync(stagedInfoPath)) {
   throw new Error(
-    '릴리스 패키지에 필수 분류 팩(data/tagpack.json.gz)이 누락되었습니다. 먼저 `npm.cmd run sync:tagorg` 후 다시 빌드해 주세요.',
+    '릴리스 패키지에 필수 분류 팩(data/tagpack.json.gz, pack_info.json)이 누락되었습니다. 먼저 `npm.cmd run sync:tagorg` 후 다시 빌드해 주세요.',
   );
+}
+const packInfo = JSON.parse(readFileSync(stagedInfoPath, 'utf8'));
+const actualPackSha = sha256File(stagedPackPath);
+if (packInfo.packSha256 && packInfo.packSha256 !== actualPackSha) {
+  throw new Error(
+    `data/tagpack.json.gz 해시가 pack_info.json과 일치하지 않습니다. \`npm.cmd run sync:tagorg\` 후 다시 빌드해 주세요.`,
+  );
+}
+const vendorCorePath = resolve(ROOT, 'src/vendor/tagorg-core.js');
+if (existsSync(vendorCorePath) && packInfo.coreSha256) {
+  const coreLfBuf = Buffer.from(readFileSync(vendorCorePath, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
+  const actualCoreSha = createHash('sha256').update(coreLfBuf).digest('hex').toLowerCase();
+  if (packInfo.coreSha256 !== actualCoreSha) {
+    throw new Error(
+      `src/vendor/tagorg-core.js 해시가 pack_info.json과 일치하지 않습니다. \`npm.cmd run sync:tagorg\`로 코어와 팩을 함께 동기화해 주세요.`,
+    );
+  }
 }
 
 // 4. POSIX '/' 경로 구분자로 ZIP 생성 (.NET ZipArchive 사용 -> Windows/macOS/Linux 호환)

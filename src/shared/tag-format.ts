@@ -1,5 +1,9 @@
 import { CATEGORY_ORDER, KAOMOJI_TAGS } from './constants';
-import { matchesExtractionPreset, sortTagsBySemanticOrder } from './presets';
+import {
+  matchesExtractionPreset,
+  resolveSemanticForPreset,
+  sortTagsBySemanticOrder,
+} from './presets';
 import type {
   CompareResult,
   FormatSettings,
@@ -11,6 +15,8 @@ import type {
 export interface CopyFilterOptions {
   /** TagOrganizer 시맨틱 분류 맵 (미전달 시 안전 폴백 또는 raw-all 동작) */
   classifications?: TagClassificationMap;
+  /** 팩 사용 가능 여부 (명시하지 않으면 classifications 비어있지 않을 때 true로 간주) */
+  packAvailable?: boolean;
   /** 프리셋 제외 규칙을 덮어써 예외 포함할 정규화 태그명 집합 */
   includedNames?: ReadonlySet<string>;
 }
@@ -120,6 +126,7 @@ export function filterTagsForCopy(
   const includedNames = options?.includedNames;
   const hasClassifications =
     classifications !== undefined && Object.keys(classifications).length > 0;
+  const packAvailable = options?.packAvailable ?? hasClassifications;
   const seen = new Set<string>();
   const filtered: TagItem[] = [];
 
@@ -131,7 +138,7 @@ export function filterTagsForCopy(
 
     const isForcedInclude = Boolean(includedNames?.has(norm));
     if (!isForcedInclude) {
-      const semantic = hasClassifications ? classifications[norm] : undefined;
+      const semantic = resolveSemanticForPreset(tag, classifications, norm, packAvailable);
       if (!matchesExtractionPreset(tag, semantic, settings)) {
         continue;
       }
@@ -141,7 +148,7 @@ export function filterTagsForCopy(
     filtered.push(tag);
   }
 
-  if (settings.extractionPreset !== 'raw-all' && hasClassifications) {
+  if (settings.extractionPreset !== 'raw-all' && packAvailable && classifications) {
     return sortTagsBySemanticOrder(filtered, classifications, normalizeTagName);
   }
 
