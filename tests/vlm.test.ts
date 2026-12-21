@@ -26,6 +26,8 @@ describe('VLM 설정·URL 보안 검증 및 로컬 폴백 판별', () => {
     expect(normalizeVlmBaseUrl('https://user:pass@api.example.com/v1')).toBeNull();
     expect(normalizeVlmBaseUrl('https://api.example.com/v1?key=secret')).toBeNull();
     expect(normalizeVlmBaseUrl('https://api.example.com/v1#frag')).toBeNull();
+    expect(normalizeVlmBaseUrl('https://api.example.com/v1?')).toBeNull();
+    expect(normalizeVlmBaseUrl('https://api.example.com/v1#')).toBeNull();
   });
 
   it('원격 비암호화 http만 경고하고 로컬 루프백은 허용한다', () => {
@@ -125,7 +127,7 @@ describe('VLM 프롬프트 빌더 및 응답 파서', () => {
     expect(parsed.items[1].text).toBe('warm golden hour glow across one cheek');
   });
 
-  it('소형 로컬 모델의 비정형 불릿·숫자 시작 구문·think 블록·빈 JSON을 안전하게 처리한다', () => {
+  it('소형 로컬 모델의 비정형 불릿·숫자 시작 구문·think 블록·빈 JSON·JSON 거절을 안전하게 처리한다', () => {
     const bulletText = [
       '<think>Let me analyze the pose and accessories carefully.</think>',
       '- outfit: 2 star hairpins on left bangs',
@@ -134,16 +136,38 @@ describe('VLM 프롬프트 빌더 및 응답 파서', () => {
     ].join('\n');
     const fallback = parseVlmDetailsResponse(bulletText, { style: 'phrases' });
     expect(fallback.fallbackParsed).toBe(true);
+    expect(fallback.items.map((i) => i.category)).toEqual(['outfit', 'pose', 'lighting']);
     expect(fallback.items.map((i) => i.text)).toEqual([
       '2 star hairpins on left bangs',
       '3/4 view from slightly below',
       '45-degree warm backlight across shoulders',
     ]);
 
+    const sentenceFallback = parseVlmDetailsResponse(bulletText, { style: 'sentences' });
+    expect(sentenceFallback.items[0].category).toBe('outfit');
+    expect(sentenceFallback.items[0].text.endsWith('.')).toBe(true);
+
     // 빈 JSON({"details":[]})은 원시 JSON 텍스트 칩으로 폴백하지 않고 invalid_response로 차단한다
     expect(() => parseVlmDetailsResponse('{"details":[]}', { style: 'phrases' })).toThrowError(
       expect.objectContaining({ code: 'invalid_response' }),
     );
+
+    // JSON 내부에 거절 문장만 채워 온 경우 refusal로 차단한다
+    expect(() =>
+      parseVlmDetailsResponse(
+        JSON.stringify({
+          details: [{ category: 'general', text: 'I cannot assist with describing this image.' }],
+        }),
+        { style: 'phrases' },
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'refusal' }));
+
+    expect(() =>
+      parseVlmDetailsResponse(
+        JSON.stringify({ error: 'I cannot assist with describing this image.' }),
+        { style: 'phrases' },
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'refusal' }));
 
     // 카테고리 키 객체({"outfit": "..."})는 정상 추출한다
     const kvParsed = parseVlmDetailsResponse('{"outfit":"pleated wool skirt with brass clasp"}', {
@@ -392,7 +416,7 @@ describe('VLM 프로바이더 어댑터 및 클라이언트 캐시', () => {
     expect(pingRes.ok).toBe(true);
     expect(pingAttempt).toBe(2);
 
-    // 3) 로컬 Ollama HTTP 403은 auth 대신 Origin 안내 network 오류, OpenRouter 403 moderation은 refusal
+    // 3) 로컬(루프백) Ollama 403은 Origin 안내 network, 원격 Ollama 403은 auth, OpenRouter 403 moderation은 refusal
     await expect(
       testVlmConnection({
         provider: 'ollama',
@@ -401,6 +425,15 @@ describe('VLM 프로바이더 어댑터 및 클라이언트 캐시', () => {
         fetchImpl: vi.fn<typeof fetch>(async () => new Response('Forbidden', { status: 403 })),
       }),
     ).rejects.toMatchObject({ code: 'network' });
+
+    await expect(
+      testVlmConnection({
+        provider: 'ollama',
+        baseUrl: 'https://remote-ollama.example.com/v1',
+        model: 'qwen2.5vl:7b',
+        fetchImpl: vi.fn<typeof fetch>(async () => new Response('Forbidden', { status: 403 })),
+      }),
+    ).rejects.toMatchObject({ code: 'auth' });
 
     await expect(
       testVlmConnection({

@@ -22,6 +22,7 @@ import {
   SEMANTIC_LAYOUT_SECTION_LABELS,
   SEMANTIC_LAYOUT_SECTION_ORDER,
   SEMANTIC_LAYOUT_SECTION_RGB,
+  STORAGE_KEYS,
 } from '../shared/constants';
 import type {
   ClassifyTagsResponse,
@@ -71,10 +72,12 @@ import {
   isProviderConfigured,
   loadVlmSecrets,
   loadVlmSettings,
+  mergeVlmSecrets,
+  mergeVlmSettings,
   normalizeVlmBaseUrl,
+  patchVlmPreferences,
+  saveVlmProviderAtomic,
   saveVlmSecrets,
-  saveVlmSettings,
-  saveVlmSettingsAndSecrets,
 } from '../vlm/storage';
 import {
   DEFAULT_VLM_SETTINGS,
@@ -1336,6 +1339,7 @@ function syncVlmSettingsUi(): void {
 async function runVlmEnrichOnCurrentTarget(opts?: {
   providerOverride?: VlmProviderId;
   forceRefresh?: boolean;
+  requireLoopback?: boolean;
 }): Promise<void> {
   if (state.isEnrichingVlm) {
     state.vlmAbort?.abort();
@@ -1344,6 +1348,17 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
 
   const providerId = opts?.providerOverride ?? state.vlmSettings.activeProvider;
   const meta = VLM_PROVIDER_METAS[providerId];
+  if (opts?.requireLoopback && !isLoopbackUrl(state.vlmSettings.profiles[providerId]?.baseUrl ?? '')) {
+    showBanner(
+      'warn',
+      `${meta.shortLabel} 주소가 로컬(localhost/127.0.0.1)이 아니므로 로컬 폴백 재시도를 중단했습니다. 설정에서 주소를 확인해 주세요.`,
+      {
+        label: 'VLM 설정 열기',
+        onClick: () => openVlmSettingsSection(),
+      },
+    );
+    return;
+  }
   if (!isProviderConfigured(providerId, state.vlmSettings, state.vlmSecrets)) {
     showBanner(
       'warn',
@@ -1446,6 +1461,7 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
               void runVlmEnrichOnCurrentTarget({
                 providerOverride: localFallback,
                 forceRefresh: true,
+                requireLoopback: true,
               }),
           },
         );
@@ -2469,12 +2485,20 @@ function bindEvents(): void {
     dom.vlmTestStatus.classList.add('is-hidden');
     updateVlmStatusPillsAndHints();
     renderTargetCard();
-    void saveVlmSettings(state.vlmSettings);
+    void patchVlmPreferences({ activeProvider: nextProvider });
   });
+
+  const handleVlmProfileInputEdit = () => {
+    cancelPendingVlmSettingsRequests();
+    dom.vlmTestStatus.classList.add('is-hidden');
+  };
 
   dom.inputVlmBaseUrl.addEventListener('input', () => {
     updateVlmHttpWarning();
+    handleVlmProfileInputEdit();
   });
+  dom.inputVlmModel.addEventListener('input', handleVlmProfileInputEdit);
+  dom.inputVlmApiKey.addEventListener('input', handleVlmProfileInputEdit);
 
   dom.btnVlmToggleKey.addEventListener('click', () => {
     const revealing = dom.inputVlmApiKey.type === 'password';
@@ -2484,10 +2508,15 @@ function bindEvents(): void {
 
   dom.btnVlmClearKey.addEventListener('click', async () => {
     const activeId = state.vlmSettings.activeProvider;
+    cancelPendingVlmSettingsRequests();
     dom.inputVlmApiKey.value = '';
+    dom.vlmTestStatus.classList.add('is-hidden');
     delete state.vlmSecrets[activeId];
     delete state.vlmDraftSecrets[activeId];
-    await saveVlmSecrets(state.vlmSecrets);
+    const latestSecrets = await loadVlmSecrets();
+    delete latestSecrets[activeId];
+    await saveVlmSecrets(latestSecrets);
+    state.vlmSecrets = latestSecrets;
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
     renderTargetCard();
@@ -2505,28 +2534,37 @@ function bindEvents(): void {
       return;
     }
 
-    state.vlmSettings.profiles[activeId] = {
-      baseUrl: normalizedUrl || '',
-      model: dom.inputVlmModel.value.trim(),
-    };
+    const modelVal = dom.inputVlmModel.value.trim();
     const keyVal = dom.inputVlmApiKey.value.trim();
-    if (keyVal) {
-      state.vlmSecrets[activeId] = keyVal;
-    } else {
-      delete state.vlmSecrets[activeId];
-    }
+    const customVal = dom.textareaVlmCustom.value.slice(0, 600);
+
+    // 최신 저장값을 읽어 해당 프로바이더 1건의 URL·모델·키만 단일 원자 저장한다.
+    const saved = await saveVlmProviderAtomic({
+      providerId: activeId,
+      profile: { baseUrl: normalizedUrl || '', model: modelVal },
+      apiKey: keyVal,
+      customInstruction: customVal,
+    });
+    state.vlmSettings = {
+      ...saved.settings,
+      activeProvider: state.vlmSettings.activeProvider,
+    };
+    state.vlmSecrets = saved.secrets;
     delete state.vlmDraftProfiles[activeId];
     delete state.vlmDraftSecrets[activeId];
-    state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
+    // 이전 로컬 폴백 배너가 남아 원격 변경 주소를 오호출하지 않도록 배너를 정리한다.
+    if (dom.banner.classList.contains('warn')) {
+      showBanner(null);
+    }
 
-    // URL·모델·API 키를 단일 chrome.storage.local.set() 호출로 원자 저장한다.
-    await saveVlmSettingsAndSecrets(state.vlmSettings, state.vlmSecrets);
-    dom.inputVlmBaseUrl.value = state.vlmSettings.profiles[activeId].baseUrl;
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
     renderTargetCard();
-    dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 설정을 저장했습니다.`;
-    dom.vlmTestStatus.classList.remove('is-hidden');
+    if (state.vlmSettings.activeProvider === activeId) {
+      dom.inputVlmBaseUrl.value = state.vlmSettings.profiles[activeId].baseUrl;
+      dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 설정을 저장했습니다.`;
+      dom.vlmTestStatus.classList.remove('is-hidden');
+    }
     showToast('VLM 설정을 저장했습니다.');
   });
 
@@ -2641,23 +2679,48 @@ function bindEvents(): void {
 
   dom.selectVlmStyle.addEventListener('change', () => {
     state.vlmSettings.style = dom.selectVlmStyle.value as VlmStyle;
-    void saveVlmSettings(state.vlmSettings);
+    void patchVlmPreferences({ style: state.vlmSettings.style });
   });
 
   dom.selectVlmDepth.addEventListener('change', () => {
     state.vlmSettings.depth = dom.selectVlmDepth.value as VlmDepth;
-    void saveVlmSettings(state.vlmSettings);
+    void patchVlmPreferences({ depth: state.vlmSettings.depth });
   });
 
   dom.selectVlmMaxDim.addEventListener('change', () => {
     state.vlmSettings.maxDimension = Number(dom.selectVlmMaxDim.value) as VlmMaxDimension;
-    void saveVlmSettings(state.vlmSettings);
+    void patchVlmPreferences({ maxDimension: state.vlmSettings.maxDimension });
   });
 
   dom.textareaVlmCustom.addEventListener('change', () => {
     state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
-    void saveVlmSettings(state.vlmSettings);
+    void patchVlmPreferences({ customInstruction: state.vlmSettings.customInstruction });
   });
+
+  // 다른 창에서 VLM 설정/시크릿이 변경된 경우 현재 창 상태와 UI를 동기화
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      let changed = false;
+      if (changes[STORAGE_KEYS.VLM_SETTINGS]) {
+        state.vlmSettings = mergeVlmSettings(
+          changes[STORAGE_KEYS.VLM_SETTINGS].newValue as Partial<VlmSettings> | undefined,
+        );
+        changed = true;
+      }
+      if (changes[STORAGE_KEYS.VLM_SECRETS]) {
+        state.vlmSecrets = mergeVlmSecrets(
+          changes[STORAGE_KEYS.VLM_SECRETS].newValue as VlmSecrets | undefined,
+        );
+        changed = true;
+      }
+      if (changed) {
+        renderVlmProviderOptions();
+        updateVlmStatusPillsAndHints();
+        renderTargetCard();
+      }
+    });
+  }
 
   dom.btnUpdateBadge.addEventListener('click', () => {
     switchTab('model');

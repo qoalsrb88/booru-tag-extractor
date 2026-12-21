@@ -114,7 +114,7 @@ function classifyHttpError(
     );
   }
 
-  if (status === 403 && (VLM_PROVIDER_METAS[provider].kind === 'local' || (baseUrl && isLoopbackUrl(baseUrl)))) {
+  if (status === 403 && baseUrl && isLoopbackUrl(baseUrl)) {
     return new VlmError(
       'network',
       `로컬 VLM 서버가 확장 요청(Origin)을 차단했습니다 (HTTP 403). Ollama 사용 시 OLLAMA_ORIGINS="chrome-extension://*" 설정 또는 서버 재시작을 확인해 주세요.${detail ? ` (${detail})` : ''}`,

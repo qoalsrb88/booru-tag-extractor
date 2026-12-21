@@ -67,7 +67,7 @@ const REFUSAL_PATTERNS: readonly RegExp[] = [
   /\b(i['’]?m sorry|i apologize|sorry),?\s+(but\s+)?i\s+(can['’]?t|cannot|am unable to)\b/i,
   /\bi\s+(can['’]?t|cannot|am unable to)\s+(assist|help|comply|fulfill|process|describe|analyze|generate)\b/i,
   /\b(violates?|against)\s+(my\s+|our\s+)?(safety|content|usage)\s+(polic(y|ies)|guidelines?)\b/i,
-  /\b(content\s+policy|safety\s+guidelines|sexually\s+explicit|cannot\s+be\s+processed)\b/i,
+  /\b(request|image|content)\s+(was\s+)?(blocked|rejected|refused|cannot\s+be\s+processed)\b/i,
   /(안전\s*정책|콘텐츠\s*정책|도와드릴\s*수\s*없|처리할\s*수\s*없|설명할\s*수\s*없)/,
 ];
 
@@ -324,6 +324,22 @@ export function parseVlmDetailsResponse(
   let fallbackParsed = false;
 
   if (parsed !== null) {
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      const explicitRefusal =
+        typeof rec.refusal === 'string'
+          ? rec.refusal
+          : typeof rec.error === 'string' && isLikelyRefusalText(rec.error)
+            ? rec.error
+            : '';
+      if (explicitRefusal) {
+        throw new VlmError(
+          'refusal',
+          '모델이 안전 정책으로 이 이미지 분석을 거절했습니다.',
+        );
+      }
+    }
+
     const list = Array.isArray(parsed)
       ? parsed
       : typeof parsed === 'object' && parsed !== null
@@ -436,6 +452,14 @@ export function parseVlmDetailsResponse(
     throw new VlmError(
       'invalid_response',
       'VLM 응답에서 유효한 보강 디테일을 추출하지 못했습니다.',
+    );
+  }
+
+  // JSON 스키마 안에 거절 문장만 채워 반환한 경우에도 정상 보강 칩이 아닌 refusal로 분류한다.
+  if (deduped.every((item) => isLikelyRefusalText(item.text))) {
+    throw new VlmError(
+      'refusal',
+      '모델이 안전 정책으로 이 이미지 분석을 거절했습니다.',
     );
   }
 
