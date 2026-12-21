@@ -6,6 +6,7 @@
   "description": "Booru 원본 태그 추출 및 브라우저 내장 ONNX WebGPU/WASM AI 태거 크롬 확장 프로그램 (MV3 포터블)",
   "scripts": {
     "generate:icons": "node scripts/generate-icons.mjs",
+    "sync:tagorg": "node scripts/sync-tagorg.mjs",
     "build": "node scripts/build.mjs",
     "release:pack": "node scripts/package-release.mjs",
     "typecheck": "tsc --noEmit",

@@ -58,9 +58,11 @@ describe('태그 포맷팅·필터링·비교 로직', () => {
     expect(selected.map((t) => t.name)).toEqual(['hatsune_miku', '1girl', 'general']);
   });
 
-  it('카테고리 필터·블랙리스트·개별 해제를 반영해 복사 텍스트를 생성한다', () => {
+  it('전체 원본 프리셋에서 카테고리 필터·블랙리스트·개별 해제를 반영해 복사 텍스트를 생성한다', () => {
     const settings: FormatSettings = {
       ...structuredClone(DEFAULT_SETTINGS),
+      extractionPreset: 'raw-all',
+      escapeParens: true,
       blacklist: ['watermark', 'long hair'],
       enabledCategories: {
         artist: true,

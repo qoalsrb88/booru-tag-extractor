@@ -161,21 +161,36 @@
           </div>
         </section>
 
-        <!-- 포맷 & 카테고리 필터 컨트롤 -->
+        <!-- 추출 프리셋 & 문법 컨트롤 -->
         <section id="controls-card" class="card controls-card">
-          <div class="category-filters" id="category-filters"></div>
+          <div id="preset-bar" class="preset-bar" role="radiogroup" aria-label="태그 추출 프리셋"></div>
+          <div id="category-filters" class="category-filters is-hidden"></div>
           <div class="format-row">
-            <label class="toggle-chip">
-              <input id="opt-comma" type="checkbox" checked />
-              <span>쉼표(, )</span>
-            </label>
-            <label class="toggle-chip">
-              <input id="opt-underscore" type="checkbox" checked />
-              <span>_ → 공백</span>
-            </label>
-            <label class="toggle-chip">
-              <input id="opt-escape" type="checkbox" checked />
-              <span>\( \) 이스케이프</span>
+            <div class="syntax-toggle" role="group" aria-label="출력 문법 (괄호 이스케이프)">
+              <button
+                id="btn-syntax-nai"
+                type="button"
+                class="syntax-btn is-active"
+                title="NAI 방식: 괄호 이스케이프 없음 (기본)"
+              >
+                NAI
+              </button>
+              <button
+                id="btn-syntax-local"
+                type="button"
+                class="syntax-btn"
+                title="로컬(SDXL·ILXL·Anima 등): 괄호 \( \) 이스케이프 적용"
+              >
+                로컬 \( \)
+              </button>
+            </div>
+            <label
+              id="wrap-design-props"
+              class="toggle-chip toggle-chip-pill"
+              title="캐릭터 디자인 프리셋에 무기·소품(object/weapon, object/prop)을 추가로 포함"
+            >
+              <input id="opt-design-props" type="checkbox" />
+              <span>+ 소품·무기</span>
             </label>
             <button id="btn-reset-toggles" type="button" class="link-btn">선택 복원</button>
           </div>
@@ -214,7 +229,7 @@
 
         <!-- 태그 칩 목록 -->
         <section id="tag-groups" class="tag-groups">
-          <div class="empty-tags-hint">추출된 태그가 여기에 카테고리별로 표시됩니다.</div>
+          <div class="empty-tags-hint">추출된 태그가 여기에 분류별로 표시됩니다.</div>
         </section>
       </main>
 
@@ -327,10 +342,28 @@
         </section>
 
         <section class="card">
-          <h2>4. Booru 페이지 내 퀵 복사 버튼</h2>
+          <h2>4. 출력 포맷 (고급)</h2>
+          <p class="help-text">
+            AI 이미지 생성 모델 표준값(쉼표 구분 · 밑줄→공백)이 기본 적용됩니다. 특수 용도에서만
+            변경하세요. (괄호 이스케이프는 태그 결과 탭에서 바로 전환할 수 있습니다.)
+          </p>
+          <div class="advanced-format-row">
+            <label class="toggle-chip">
+              <input id="opt-comma" type="checkbox" checked />
+              <span>쉼표 구분 (, )</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="opt-underscore" type="checkbox" checked />
+              <span>밑줄 → 공백 (_ → 공백)</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>5. Booru 페이지 내 퀵 복사 버튼</h2>
           <p class="help-text">
             Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
-            아래에 원클릭 태그 복사 버튼을 표시합니다. (현재 카테고리·포맷·블랙리스트 설정 자동 반영)
+            아래에 원클릭 태그 복사 버튼을 표시합니다. (현재 프리셋·문법·블랙리스트 자동 반영)
           </p>
           <label class="toggle-chip">
             <input id="opt-page-quick-copy" type="checkbox" checked />
@@ -340,7 +373,7 @@
 
         <section id="update-card" class="card">
           <div class="section-head">
-            <h2>5. 버전 · 업데이트</h2>
+            <h2>6. 버전 · 업데이트</h2>
             <span id="current-version-pill" class="pill pill-muted">v0.2.0</span>
           </div>
           <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>

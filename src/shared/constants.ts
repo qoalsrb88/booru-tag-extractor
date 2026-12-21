@@ -1,4 +1,13 @@
-import type { FormatSettings, ModelPreset, TagCategory } from './types';
+import type {
+  ExtractionPresetId,
+  ExtractionPresetMeta,
+  FormatSettings,
+  ModelPreset,
+  SemanticMainCategory,
+  TagCategory,
+} from './types';
+
+export const SETTINGS_VERSION = 2;
 
 export const CATEGORY_ORDER: readonly TagCategory[] = [
   'artist',
@@ -16,6 +25,91 @@ export const CATEGORY_LABELS: Record<TagCategory, string> = {
   general: 'General',
   meta: 'Meta',
   rating: 'Rating',
+};
+
+export const EXTRACTION_PRESETS: readonly ExtractionPresetMeta[] = [
+  {
+    id: 'character-design',
+    label: '캐릭터 디자인',
+    shortLabel: '캐릭터 디자인',
+    description: '외형·의상·종족만 추출 (인원수·캐릭터·그림체·포즈·구도·배경·메타 제외)',
+  },
+  {
+    id: 'full-scene',
+    label: '씬 전체',
+    shortLabel: '씬 전체',
+    description: '장면 전체 태그 유지 (메타·텍스트·그림체·작가·캐릭터·작품 제외)',
+  },
+  {
+    id: 'pose-composition',
+    label: '포즈 · 구도',
+    shortLabel: '포즈 · 구도',
+    description: '인원·구도·행동·배경·이펙트 유지 (외형·의상·캐릭터·작가·메타 제외)',
+  },
+  {
+    id: 'raw-all',
+    label: '전체 원본',
+    shortLabel: '전체 원본',
+    description: '시맨틱 필터 없이 기존 Booru 카테고리 토글을 그대로 적용',
+  },
+] as const;
+
+export const EXTRACTION_PRESET_MAP: Record<ExtractionPresetId, ExtractionPresetMeta> = {
+  'character-design': EXTRACTION_PRESETS[0],
+  'full-scene': EXTRACTION_PRESETS[1],
+  'pose-composition': EXTRACTION_PRESETS[2],
+  'raw-all': EXTRACTION_PRESETS[3],
+};
+
+export const SEMANTIC_GROUP_ORDER: readonly SemanticMainCategory[] = [
+  'subject',
+  'body',
+  'clothes',
+  'object',
+  'composition',
+  'action',
+  'effect',
+  'background',
+  'style',
+  'series',
+  'meta',
+  'text',
+  'etc',
+  'unknown',
+] as const;
+
+export const SEMANTIC_GROUP_LABELS: Record<SemanticMainCategory, string> = {
+  subject: '대상 · 종족',
+  body: '신체 · 외형',
+  clothes: '의상 · 장식',
+  object: '사물 · 소품',
+  composition: '구도',
+  action: '행동 · 표정',
+  effect: '이펙트',
+  background: '배경',
+  style: '스타일 · 작가',
+  series: '작품',
+  meta: '메타',
+  text: '텍스트',
+  etc: '미분류',
+  unknown: '알 수 없음',
+};
+
+export const SEMANTIC_GROUP_COLORS: Record<SemanticMainCategory, string> = {
+  subject: '#ef4444',
+  body: '#22c55e',
+  clothes: '#14b8a6',
+  object: '#f97316',
+  composition: '#0ea5e9',
+  action: '#3b82f6',
+  effect: '#d946ef',
+  background: '#84cc16',
+  style: '#a855f7',
+  series: '#f59e0b',
+  meta: '#64748b',
+  text: '#94a3b8',
+  etc: '#9ca3af',
+  unknown: '#6b7280',
 };
 
 export const MODEL_PRESETS: readonly ModelPreset[] = [
@@ -62,9 +156,12 @@ export const PREVIEW_HEIGHT_DEFAULT = 116;
 export const PREVIEW_HEIGHT_MAX = 420;
 
 export const DEFAULT_SETTINGS: FormatSettings = {
+  settingsVersion: SETTINGS_VERSION,
+  extractionPreset: 'character-design',
+  includeDesignProps: false,
   separator: 'comma',
   replaceUnderscores: true,
-  escapeParens: true,
+  escapeParens: false,
   generalThreshold: 0.35,
   characterThreshold: 0.85,
   enabledCategories: {

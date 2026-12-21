@@ -1,0 +1,268 @@
+// TagOrganizer 분류 체계 기반 초경량 프리셋 매칭·의미 정렬 유틸리티
+// (tagorg-core.js 의존성이 없어 Content Script에도 가볍게 번들할 수 있다.)
+import { EXTRACTION_PRESET_MAP } from './constants';
+import type {
+  ExtractionPresetId,
+  FormatSettings,
+  SemanticMainCategory,
+  TagCategory,
+  TagClassificationMap,
+  TagItem,
+  TagSemanticInfo,
+} from './types';
+
+const VALID_MAIN_CATEGORIES = new Set<SemanticMainCategory>([
+  'subject',
+  'body',
+  'clothes',
+  'object',
+  'composition',
+  'action',
+  'effect',
+  'background',
+  'style',
+  'series',
+  'meta',
+  'text',
+  'etc',
+  'unknown',
+]);
+
+/** TagOrganizer 의미 출력 순서 (인원→종족→캐릭터→작품→스타일→구도→행동→신체→표정→의상→사물→이펙트→배경→메타→미분류) */
+const SEMANTIC_PRIMARY_ORDER: readonly string[] = [
+  'subject/count',
+  'subject/species',
+  'subject/character',
+  'subject',
+  'series',
+  'style/artist',
+  'style/medium',
+  'style/art_style',
+  'style/color',
+  'style',
+  'composition/framing',
+  'composition/angle',
+  'composition/focus',
+  'composition/format',
+  'composition',
+  'action/gaze',
+  'action/posture',
+  'action/gesture',
+  'action/activity',
+  'action/holding',
+  'action/interaction',
+  'action/sexual',
+  'action',
+  'body/hair',
+  'body/eyes',
+  'body/face',
+  'body/skin',
+  'body/torso',
+  'body/lower',
+  'body/limbs',
+  'body/features',
+  'body',
+  'action/expression',
+  'clothes/headwear',
+  'clothes/hair_acc',
+  'clothes/onepiece',
+  'clothes/outer',
+  'clothes/top',
+  'clothes/bottom',
+  'clothes/underwear',
+  'clothes/legwear',
+  'clothes/footwear',
+  'clothes/handwear',
+  'clothes/accessory',
+  'clothes/detail',
+  'clothes/state',
+  'clothes',
+  'object/weapon',
+  'object/prop',
+  'object/food',
+  'object/animal',
+  'object/vehicle',
+  'object/nature',
+  'object/fluid',
+  'object/symbol',
+  'object',
+  'effect/lighting',
+  'effect/atmosphere',
+  'effect/lens',
+  'effect/motion',
+  'effect',
+  'background/bg_type',
+  'background/location',
+  'background/time',
+  'background/scenery',
+  'background',
+  'meta/quality',
+  'meta/aesthetic',
+  'meta/date',
+  'meta/rating_tag',
+  'meta/genre',
+  'meta/technical',
+  'meta',
+  'text/mark',
+  'text/in_image',
+  'text',
+  'etc',
+  'unknown',
+];
+
+const SEMANTIC_PRIMARY_RANK = new Map<string, number>(
+  SEMANTIC_PRIMARY_ORDER.map((key, idx) => [key, idx]),
+);
+
+const SEMANTIC_MAIN_FALLBACK_RANK: Record<SemanticMainCategory, number> = {
+  subject: SEMANTIC_PRIMARY_RANK.get('subject') ?? 10,
+  series: SEMANTIC_PRIMARY_RANK.get('series') ?? 11,
+  style: SEMANTIC_PRIMARY_RANK.get('style') ?? 15,
+  composition: SEMANTIC_PRIMARY_RANK.get('composition') ?? 20,
+  action: SEMANTIC_PRIMARY_RANK.get('action') ?? 30,
+  body: SEMANTIC_PRIMARY_RANK.get('body') ?? 40,
+  clothes: SEMANTIC_PRIMARY_RANK.get('clothes') ?? 60,
+  object: SEMANTIC_PRIMARY_RANK.get('object') ?? 70,
+  effect: SEMANTIC_PRIMARY_RANK.get('effect') ?? 80,
+  background: SEMANTIC_PRIMARY_RANK.get('background') ?? 90,
+  meta: SEMANTIC_PRIMARY_RANK.get('meta') ?? 100,
+  text: SEMANTIC_PRIMARY_RANK.get('text') ?? 105,
+  etc: SEMANTIC_PRIMARY_RANK.get('etc') ?? 110,
+  unknown: SEMANTIC_PRIMARY_RANK.get('unknown') ?? 111,
+};
+
+export function isValidExtractionPreset(value: unknown): value is ExtractionPresetId {
+  return typeof value === 'string' && value in EXTRACTION_PRESET_MAP;
+}
+
+export function getPresetLabel(id: ExtractionPresetId): string {
+  return EXTRACTION_PRESET_MAP[id]?.label ?? EXTRACTION_PRESET_MAP['character-design'].label;
+}
+
+export function toSemanticMain(primary: string): SemanticMainCategory {
+  const main = primary.split('/')[0] as SemanticMainCategory;
+  return VALID_MAIN_CATEGORIES.has(main) ? main : 'unknown';
+}
+
+/** 팩 미로드 시 Booru 1차 카테고리만으로 만드는 안전 폴백 분류 */
+export function fallbackClassifyTag(category: TagCategory): TagSemanticInfo {
+  switch (category) {
+    case 'artist':
+      return { primary: 'style/artist', main: 'style' };
+    case 'copyright':
+      return { primary: 'series', main: 'series' };
+    case 'character':
+      return { primary: 'subject/character', main: 'subject' };
+    case 'meta':
+      return { primary: 'meta/technical', main: 'meta' };
+    case 'rating':
+      return { primary: 'meta/rating_tag', main: 'meta' };
+    default:
+      return { primary: 'unknown', main: 'unknown' };
+  }
+}
+
+export function getSemanticRank(primary: string): number {
+  const exact = SEMANTIC_PRIMARY_RANK.get(primary);
+  if (exact !== undefined) return exact;
+  return SEMANTIC_MAIN_FALLBACK_RANK[toSemanticMain(primary)] ?? 999;
+}
+
+function isPrimaryOrSub(primary: string, main: SemanticMainCategory): boolean {
+  return primary === main || primary.startsWith(`${main}/`);
+}
+
+/**
+ * 단일 태그가 현재 추출 프리셋 규칙을 통과하는지 판정한다.
+ * - `semantic`이 undefined면 팩 미로드 폴백 모드로 동작한다.
+ */
+export function matchesExtractionPreset(
+  tag: Pick<TagItem, 'category'>,
+  semantic: TagSemanticInfo | undefined,
+  settings: Pick<
+    FormatSettings,
+    'extractionPreset' | 'includeDesignProps' | 'enabledCategories'
+  >,
+): boolean {
+  const preset = settings.extractionPreset;
+
+  if (preset === 'raw-all') {
+    return Boolean(settings.enabledCategories[tag.category]);
+  }
+
+  // 팩이 아직 로드되지 않은 안전 폴백: Booru 1차 카테고리 기준 최소 보호
+  if (!semantic) {
+    return tag.category === 'general';
+  }
+
+  const primary = semantic.primary;
+
+  if (preset === 'character-design') {
+    if (
+      isPrimaryOrSub(primary, 'body') ||
+      isPrimaryOrSub(primary, 'clothes') ||
+      primary === 'subject/species'
+    ) {
+      return true;
+    }
+    if (
+      settings.includeDesignProps &&
+      (primary === 'object/weapon' || primary === 'object/prop')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (preset === 'full-scene') {
+    if (
+      tag.category === 'artist' ||
+      tag.category === 'copyright' ||
+      tag.category === 'character' ||
+      tag.category === 'meta' ||
+      tag.category === 'rating'
+    ) {
+      return false;
+    }
+    if (
+      isPrimaryOrSub(primary, 'meta') ||
+      isPrimaryOrSub(primary, 'text') ||
+      isPrimaryOrSub(primary, 'style') ||
+      primary === 'subject/character' ||
+      isPrimaryOrSub(primary, 'series')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (preset === 'pose-composition') {
+    return (
+      primary === 'subject/count' ||
+      isPrimaryOrSub(primary, 'composition') ||
+      isPrimaryOrSub(primary, 'action') ||
+      isPrimaryOrSub(primary, 'background') ||
+      isPrimaryOrSub(primary, 'effect')
+    );
+  }
+
+  return true;
+}
+
+/** TagOrganizer 의미 순서 우선, 동일 분류 내에서는 AI 신뢰도 내림차순 → 알파벳 순 정렬 */
+export function sortTagsBySemanticOrder(
+  tags: readonly TagItem[],
+  classifications: TagClassificationMap,
+  normalizeFn: (name: string) => string,
+): TagItem[] {
+  return [...tags].sort((a, b) => {
+    const infoA = classifications[normalizeFn(a.name)] ?? fallbackClassifyTag(a.category);
+    const infoB = classifications[normalizeFn(b.name)] ?? fallbackClassifyTag(b.category);
+    const rankDiff = getSemanticRank(infoA.primary) - getSemanticRank(infoB.primary);
+    if (rankDiff !== 0) return rankDiff;
+    if (a.confidence !== undefined && b.confidence !== undefined) {
+      if (b.confidence !== a.confidence) return b.confidence - a.confidence;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}

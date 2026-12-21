@@ -1,12 +1,14 @@
 import { detectBooruSite } from '../booru/parsers';
 import type {
   ActiveTabInfoResponse,
+  ClassifyTagsResponse,
   FetchImageResponse,
   InspectTabResponse,
   RuntimeMessage,
   ScanImagesResponse,
 } from '../shared/messages';
 import { consumePendingAction, setPendingAction } from '../shared/storage';
+import { classifyTagsWithPack, loadBundledTagPack } from '../shared/tagorg-engine';
 import type { BooruExtractResult, PendingAction, ScannedImage } from '../shared/types';
 
 const MENU_TAG_IMAGE = 'booru-tagger-extract-image';
@@ -434,6 +436,26 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             url: tab.url,
             images: Array.isArray(images) ? images : [],
           } satisfies ScanImagesResponse);
+          return;
+        }
+
+        case 'CLASSIFY_TAGS': {
+          const tags = Array.isArray(message.tags) ? message.tags : [];
+          const pack = await loadBundledTagPack();
+          if (!pack) {
+            sendResponse({
+              ok: true,
+              packLoaded: false,
+              classifications: {},
+            } satisfies ClassifyTagsResponse);
+            return;
+          }
+          const classifications = classifyTagsWithPack(tags, pack);
+          sendResponse({
+            ok: true,
+            packLoaded: true,
+            classifications,
+          } satisfies ClassifyTagsResponse);
           return;
         }
 

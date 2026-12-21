@@ -1,0 +1,12 @@
+{
+  "format": "bte-tagorg-sync",
+  "schema": 1,
+  "sourceRepo": "qoalsrb88/TagOrganizer-Public",
+  "packVersion": "2026.10.01+c8e00451",
+  "tagCount": 352112,
+  "aliasCount": 87203,
+  "packBytes": 5667645,
+  "coreSha256": "772d5103a8eaf3734eb95672ca9d78509acb08553aa6d8029f1a1897da49ea3f",
+  "packSha256": "826455e8b76d70594f72267a7deb00303998a3afcb87fd310e5acf56451ac41c",
+  "syncedAt": "2026-12-21T09:13:26.787Z"
+}

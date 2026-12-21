@@ -1,10 +1,19 @@
 import { CATEGORY_ORDER, KAOMOJI_TAGS } from './constants';
+import { matchesExtractionPreset, sortTagsBySemanticOrder } from './presets';
 import type {
   CompareResult,
   FormatSettings,
   TagCategory,
+  TagClassificationMap,
   TagItem,
 } from './types';
+
+export interface CopyFilterOptions {
+  /** TagOrganizer 시맨틱 분류 맵 (미전달 시 안전 폴백 또는 raw-all 동작) */
+  classifications?: TagClassificationMap;
+  /** 프리셋 제외 규칙을 덮어써 예외 포함할 정규화 태그명 집합 */
+  includedNames?: ReadonlySet<string>;
+}
 
 /** 태그명을 비교·저장용 정규형(밑줄 구분)으로 통일 */
 export function normalizeTagName(raw: string): string {
@@ -96,25 +105,44 @@ export function sortTagsByCategoryAndScore(tags: readonly TagItem[]): TagItem[] 
   });
 }
 
-/** 복사 대상 최종 태그 목록 (카테고리 필터 + 블랙리스트 + 사용자 개별 해제 적용) */
+/**
+ * 복사 대상 최종 태그 목록 (프리셋/카테고리 필터 + 블랙리스트 + 사용자 개별 해제/예외 포함 + 의미 정렬 적용)
+ */
 export function filterTagsForCopy(
   tags: readonly TagItem[],
   settings: FormatSettings,
   disabledNames: ReadonlySet<string>,
+  options?: CopyFilterOptions,
 ): TagItem[] {
   const display = selectDisplayTags(tags, settings);
   const blacklistSet = buildBlacklistSet(settings.blacklist);
+  const classifications = options?.classifications;
+  const includedNames = options?.includedNames;
+  const hasClassifications =
+    classifications !== undefined && Object.keys(classifications).length > 0;
   const seen = new Set<string>();
   const filtered: TagItem[] = [];
 
   for (const tag of display) {
-    if (!settings.enabledCategories[tag.category]) continue;
     const norm = normalizeTagName(tag.name);
     if (blacklistSet.has(norm)) continue;
     if (disabledNames.has(norm)) continue;
     if (seen.has(norm)) continue;
+
+    const isForcedInclude = Boolean(includedNames?.has(norm));
+    if (!isForcedInclude) {
+      const semantic = hasClassifications ? classifications[norm] : undefined;
+      if (!matchesExtractionPreset(tag, semantic, settings)) {
+        continue;
+      }
+    }
+
     seen.add(norm);
     filtered.push(tag);
+  }
+
+  if (settings.extractionPreset !== 'raw-all' && hasClassifications) {
+    return sortTagsBySemanticOrder(filtered, classifications, normalizeTagName);
   }
 
   return filtered;
@@ -125,8 +153,9 @@ export function buildCopyText(
   tags: readonly TagItem[],
   settings: FormatSettings,
   disabledNames: ReadonlySet<string>,
+  options?: CopyFilterOptions,
 ): string {
-  const selected = filterTagsForCopy(tags, settings, disabledNames);
+  const selected = filterTagsForCopy(tags, settings, disabledNames, options);
   const formatted = selected.map((tag) => formatSingleTag(tag.name, settings));
   return formatted.join(settings.separator === 'comma' ? ', ' : ' ');
 }

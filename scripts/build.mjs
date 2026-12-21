@@ -129,6 +129,11 @@ if (existsSync(resolve(ROOT, 'public/models'))) {
   }
 }
 
+// TagOrganizer 동기화 데이터(public/data/tagpack.json.gz, pack_info.json) 복사
+if (existsSync(resolve(ROOT, 'public/data'))) {
+  cpSync(resolve(ROOT, 'public/data'), resolve(DIST, 'data'), { recursive: true });
+}
+
 // 5. onnxruntime-web WASM/MJS 런타임 로컬 번들링 (외부 CDN 0, MV3 CSP 준수)
 //    Vite가 assets/에 중복 생성한 ort-wasm 파일 정리 + 실제 사용하는 jsep/기본 런타임만 복사
 const assetsDir = resolve(DIST, 'assets');

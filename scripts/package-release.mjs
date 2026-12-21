@@ -167,9 +167,14 @@ for (const file of ['업데이트.bat', 'update.ps1', '사용법.txt']) {
   copyFileSync(src, resolve(STAGE_DIR, file));
 }
 
-// 3. 스테이징 결과 무결성 검사 (모델 파일 0건 + 필수 진입점 존재)
+// 3. 스테이징 결과 무결성 검사 (모델 파일 0건 + 필수 진입점 존재 + TagOrganizer 분류 팩 존재)
 assertNoModelFiles(STAGE_DIR);
 assertManifestEntrypoints(STAGE_DIR, distManifest);
+if (!existsSync(resolve(STAGE_DIR, 'data/tagpack.json.gz'))) {
+  throw new Error(
+    '릴리스 패키지에 필수 분류 팩(data/tagpack.json.gz)이 누락되었습니다. 먼저 `npm.cmd run sync:tagorg` 후 다시 빌드해 주세요.',
+  );
+}
 
 // 4. POSIX '/' 경로 구분자로 ZIP 생성 (.NET ZipArchive 사용 -> Windows/macOS/Linux 호환)
 if (existsSync(zipPath)) {

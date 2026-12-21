@@ -3,8 +3,10 @@ import {
   PREVIEW_HEIGHT_DEFAULT,
   PREVIEW_HEIGHT_MAX,
   PREVIEW_HEIGHT_MIN,
+  SETTINGS_VERSION,
   STORAGE_KEYS,
 } from './constants';
+import { isValidExtractionPreset } from './presets';
 import type { FormatSettings, PendingAction } from './types';
 
 export function clampPreviewHeight(value: unknown): number {
@@ -13,13 +15,44 @@ export function clampPreviewHeight(value: unknown): number {
   return Math.max(PREVIEW_HEIGHT_MIN, Math.min(PREVIEW_HEIGHT_MAX, Math.round(num)));
 }
 
+export function needsSettingsMigration(raw: Partial<FormatSettings> | undefined): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const ver = typeof raw.settingsVersion === 'number' ? raw.settingsVersion : 1;
+  return ver < SETTINGS_VERSION;
+}
+
 export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatSettings {
   if (!raw || typeof raw !== 'object') {
     return structuredClone(DEFAULT_SETTINGS);
   }
+
+  const isLegacyV1 = needsSettingsMigration(raw);
+  const extractionPreset = isLegacyV1
+    ? DEFAULT_SETTINGS.extractionPreset
+    : isValidExtractionPreset(raw.extractionPreset)
+      ? raw.extractionPreset
+      : DEFAULT_SETTINGS.extractionPreset;
+
+  const includeDesignProps = isLegacyV1
+    ? DEFAULT_SETTINGS.includeDesignProps
+    : typeof raw.includeDesignProps === 'boolean'
+      ? raw.includeDesignProps
+      : DEFAULT_SETTINGS.includeDesignProps;
+
+  // v1 -> v2 1회 마이그레이션: 기존 블랙리스트·모델·높이 등은 유지하되 문법 기본값(NAI: escapeParens=false)만 전환
+  const escapeParens = isLegacyV1
+    ? DEFAULT_SETTINGS.escapeParens
+    : typeof raw.escapeParens === 'boolean'
+      ? raw.escapeParens
+      : DEFAULT_SETTINGS.escapeParens;
+
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    settingsVersion: SETTINGS_VERSION,
+    extractionPreset,
+    includeDesignProps,
+    escapeParens,
     enabledCategories: {
       ...DEFAULT_SETTINGS.enabledCategories,
       ...(raw.enabledCategories ?? {}),
@@ -38,12 +71,22 @@ export async function loadSettings(): Promise<FormatSettings> {
     return structuredClone(DEFAULT_SETTINGS);
   }
   const result = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
-  return mergeSettings(result[STORAGE_KEYS.SETTINGS] as Partial<FormatSettings> | undefined);
+  const raw = result[STORAGE_KEYS.SETTINGS] as Partial<FormatSettings> | undefined;
+  const merged = mergeSettings(raw);
+  if (needsSettingsMigration(raw)) {
+    await saveSettings(merged);
+  }
+  return merged;
 }
 
 export async function saveSettings(settings: FormatSettings): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
-  await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settings });
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.SETTINGS]: {
+      ...settings,
+      settingsVersion: SETTINGS_VERSION,
+    },
+  });
 }
 
 function pendingActionKey(windowId?: number): string {

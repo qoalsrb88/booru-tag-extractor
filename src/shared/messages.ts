@@ -2,7 +2,14 @@ import type {
   BooruExtractResult,
   PendingAction,
   ScannedImage,
+  TagCategory,
+  TagClassificationMap,
 } from './types';
+
+export interface ClassifyTagInput {
+  name: string;
+  category: TagCategory;
+}
 
 // Side Panel <-> Service Worker <-> Content Script 메시지 계약
 export type RuntimeMessage =
@@ -19,7 +26,15 @@ export type RuntimeMessage =
   | { type: 'REQUEST_PAGE_SCAN'; tabId?: number }
   | { type: 'CONSUME_PENDING_ACTION'; windowId?: number }
   | { type: 'PENDING_ACTION_READY'; action: PendingAction }
-  | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; windowId: number; url: string };
+  | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; windowId: number; url: string }
+  | { type: 'CLASSIFY_TAGS'; tags: ClassifyTagInput[] };
+
+export interface ClassifyTagsResponse {
+  ok: boolean;
+  packLoaded: boolean;
+  classifications: TagClassificationMap;
+  error?: string;
+}
 
 export interface ActiveTabInfoResponse {
   ok: boolean;
