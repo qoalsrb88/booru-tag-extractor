@@ -273,4 +273,34 @@ describe('우클릭 컨텍스트 메뉴 태그 바로 복사 (스마트 하이�
     expect(emptyOutcome.code).toBe('EMPTY_RESULT');
     expect(emptyCopyMock).not.toHaveBeenCalled();
   });
+
+  it('연속 우클릭 시 오래된 요청은 클립보드를 덮어쓰지 않고 stale로 조용히 종료한다', async () => {
+    const copied: string[] = [];
+    let staleFlag = false;
+    const outcome = await executeContextQuickCopy(
+      { imageUrl: 'https://i.pinimg.com/736x/slow.jpg' },
+      createBaseDeps(structuredClone(DEFAULT_SETTINGS), {
+        isStale: () => staleFlag,
+        inferViaOffscreen: async () => {
+          // 추론 도중 사용자가 다른 이미지를 새로 우클릭한 상황 시뮬레이션
+          staleFlag = true;
+          return {
+            ok: true,
+            tags: SAMPLE_AI_TAGS,
+            elapsedMs: 250,
+            backend: 'webgpu',
+          };
+        },
+        copyText: async (text) => {
+          copied.push(text);
+          return { ok: true };
+        },
+      }),
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.stale).toBe(true);
+    expect(outcome.code).toBe('STALE');
+    expect(copied).toHaveLength(0);
+  });
 });

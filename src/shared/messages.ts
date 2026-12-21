@@ -45,6 +45,7 @@ export type RuntimeMessage =
   | {
       type: 'PANEL_QUICK_INFER';
       target: 'sidepanel';
+      windowId: number;
       dataUrl: string;
       presetId: string;
       preferredBackend: ExecutionBackend;

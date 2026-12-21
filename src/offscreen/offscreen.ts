@@ -15,7 +15,11 @@ const IDLE_CLOSE_MS = 3 * 60 * 1000;
 const workerClient = new InferenceWorkerClient();
 let loadedModel: LoadedModelInfo | null = null;
 let loadedPreferredBackend: ExecutionBackend | null = null;
-let activeModelLoadPromise: Promise<{ ok: boolean; error?: string; code?: 'MODEL_NOT_READY' | 'INFER_FAILED' }> | null = null;
+let activeModelLoadPromise: Promise<{
+  ok: boolean;
+  error?: string;
+  code?: 'MODEL_NOT_READY' | 'INFER_FAILED';
+}> | null = null;
 let activeTaskCount = 0;
 let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 let inferenceChain: Promise<unknown> = Promise.resolve();
@@ -32,22 +36,26 @@ function scheduleIdleClose(): void {
   if (activeTaskCount > 0) return;
   idleCloseTimer = setTimeout(() => {
     if (activeTaskCount > 0) return;
-    void (async () => {
-      try {
-        if (loadedModel) {
-          await workerClient.unloadModel();
-          loadedModel = null;
-          loadedPreferredBackend = null;
+    // 언로드도 inferenceChain에 직렬화하고 loadedModel을 먼저 비워 유휴 종료-새 요청 경합을 방지한다.
+    inferenceChain = inferenceChain
+      .then(async () => {
+        if (activeTaskCount > 0) return;
+        const hadModel = loadedModel !== null;
+        loadedModel = null;
+        loadedPreferredBackend = null;
+        if (hadModel) {
+          try {
+            await workerClient.unloadModel();
+          } catch {
+            // 종료 직전 언로드 실패 무시
+          }
         }
-      } catch {
-        // 종료 직전 언로드 실패 무시
-      } finally {
         if (activeTaskCount === 0) {
           workerClient.terminate();
           window.close();
         }
-      }
-    })();
+      })
+      .catch(() => {});
   }, IDLE_CLOSE_MS);
 }
 
@@ -104,6 +112,8 @@ async function ensureModelLoaded(
       loadedPreferredBackend = preferredBackend;
       return { ok: true };
     } catch (err) {
+      loadedModel = null;
+      loadedPreferredBackend = null;
       return {
         ok: false,
         code: 'INFER_FAILED',
@@ -143,6 +153,9 @@ async function handleOffscreenInfer(
         backend: result.backend,
       };
     } catch (err) {
+      // 워커 크래시·WebGPU device lost 후 "로드됨" 고착을 막기 위해 세션 상태를 초기화한다.
+      loadedModel = null;
+      loadedPreferredBackend = null;
       return {
         ok: false,
         code: 'INFER_FAILED',
@@ -186,7 +199,11 @@ async function handleOffscreenCopy(text: string): Promise<OffscreenCopyResponse>
   return { ok: false, error: '클립보드에 쓸 수 없습니다.' };
 }
 
-chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  // 보안 경계: 웹페이지 Content Script(sender.tab 존재)나 외부 확장에서 온 요청은 차단한다.
+  if (sender.tab || (sender.id && sender.id !== chrome.runtime.id)) {
+    return false;
+  }
   if (!('target' in message) || message.target !== 'offscreen') {
     return false;
   }

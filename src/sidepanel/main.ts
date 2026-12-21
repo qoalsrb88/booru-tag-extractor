@@ -116,6 +116,8 @@ const state = {
   /** 하단 '프리셋으로 제외됨' 접이식 열림 상태 유지 */
   excludedSectionOpen: false,
   loadedModel: null as LoadedModelInfo | null,
+  /** loadedModel이 로드될 당시 적용된 preferredBackend (설정 변경 후 오재사용 방지) */
+  loadedPreferredBackend: null as ExecutionBackend | null,
   presetAvail: new Map<string, PresetAvailability>(),
   scannedImages: [] as ScannedImage[],
   lastScanTabId: undefined as number | undefined,
@@ -1027,18 +1029,20 @@ function loadSelectedPreset(allowDownload: boolean): Promise<boolean> {
         dom.downloadProgressWrap.classList.add('is-hidden');
       }
 
-      showBanner('info', `ONNX 세션 초기화 중 (${state.settings.preferredBackend})...`);
+      const backendAtLoad = state.settings.preferredBackend;
+      showBanner('info', `ONNX 세션 초기화 중 (${backendAtLoad})...`);
       const { info, warning } = await workerClient.loadModel({
         modelId: payload.id,
         label: payload.label,
         source: payload.source,
         preprocess: preset.preprocess,
-        preferredBackend: state.settings.preferredBackend,
+        preferredBackend: backendAtLoad,
         modelBytes: payload.modelBytes,
         tagsCsv: payload.tagsCsv,
       });
 
       state.loadedModel = info;
+      state.loadedPreferredBackend = backendAtLoad;
       updateBackendBadge();
       await refreshPresetAvailability();
 
@@ -1722,6 +1726,7 @@ function bindEvents(): void {
     if (state.loadedModel?.id === preset.id && state.loadedModel.source === 'opfs') {
       await workerClient.unloadModel();
       state.loadedModel = null;
+      state.loadedPreferredBackend = null;
       updateBackendBadge();
     }
     await refreshPresetAvailability();
@@ -1743,16 +1748,18 @@ function bindEvents(): void {
       showBanner('info', `로컬 모델(${onnxFile.name}) 로딩 중...`);
       try {
         const payload = await readLocalModelFiles(onnxFile, csvFile);
+        const backendAtLoad = state.settings.preferredBackend;
         const { info, warning } = await workerClient.loadModel({
           modelId: payload.id,
           label: payload.label,
           source: 'local',
           preprocess: state.settings.customPreprocess,
-          preferredBackend: state.settings.preferredBackend,
+          preferredBackend: backendAtLoad,
           modelBytes: payload.modelBytes,
           tagsCsv: payload.tagsCsv,
         });
         state.loadedModel = info;
+        state.loadedPreferredBackend = backendAtLoad;
         updateBackendBadge();
         showBanner(warning ? 'warn' : null, warning ?? '');
         showToast(`로컬 모델 로드 완료 (${info.backend.toUpperCase()})`);
@@ -1804,27 +1811,37 @@ function bindEvents(): void {
 
   // Service Worker 브로드캐스트 수신 (자기 창만 처리, 소비 성공 시에만 실행)
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-    chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
-      // 컨텍스트 메뉴 '태그 바로 복사' 시 열려 있는 패널의 로드된 모델을 재사용 (VRAM 2중 점유 방지)
+    chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+      // 컨텍스트 메뉴 '태그 바로 복사' 시 해당 창의 열려 있는 패널 모델을 재사용 (VRAM 2중 점유 방지)
       if (message.type === 'PANEL_QUICK_INFER' && message.target === 'sidepanel') {
-        const canReuse =
-          Boolean(state.loadedModel) &&
-          state.loadedModel?.id === message.presetId &&
-          state.settings.preferredBackend === message.preferredBackend &&
-          !state.isInferring &&
-          !state.activeModelLoadPromise;
-        if (!canReuse) {
-          sendResponse({
-            ok: false,
-            code: state.isInferring || state.activeModelLoadPromise ? 'BUSY' : 'MODEL_NOT_READY',
-          } satisfies QuickInferResponse);
+        // Content Script 위조 차단 + 다른 창의 패널은 응답하지 않아 다중 창 충돌 원천 방지
+        if (sender.tab || (sender.id && sender.id !== chrome.runtime.id)) {
+          return false;
+        }
+        if (state.currentWindowId !== message.windowId) {
           return false;
         }
 
-        state.isInferring = true;
-        renderTargetCard();
         void (async () => {
           try {
+            // 이 창에서 모델 로딩이 진행 중이면 완료를 기다려 재사용한다 (Offscreen 중복 로드 방지)
+            if (state.activeModelLoadPromise) {
+              await state.activeModelLoadPromise;
+            }
+            const model = state.loadedModel;
+            const matchesModel =
+              Boolean(model) &&
+              (model!.source === 'local' || model!.id === message.presetId) &&
+              state.loadedPreferredBackend === message.preferredBackend;
+            if (!matchesModel) {
+              sendResponse({
+                ok: false,
+                code: 'MODEL_NOT_READY',
+              } satisfies QuickInferResponse);
+              return;
+            }
+
+            // InferenceWorkerClient는 내부 taskQueue로 직렬화되므로 진행 중인 패널 추론 뒤 안전하게 실행된다
             const result = await workerClient.runInference(message.dataUrl, 0.05);
             sendResponse({
               ok: true,
@@ -1838,14 +1855,6 @@ function bindEvents(): void {
               code: 'INFER_FAILED',
               error: err instanceof Error ? err.message : String(err),
             } satisfies QuickInferResponse);
-          } finally {
-            state.isInferring = false;
-            const shouldReRun = state.pendingInferAfterBusy;
-            state.pendingInferAfterBusy = false;
-            renderTargetCard();
-            if (shouldReRun) {
-              void runAiOnCurrentTarget();
-            }
           }
         })();
         return true;

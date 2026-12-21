@@ -36,10 +36,13 @@ export interface ContextQuickCopyDeps {
   ) => Promise<{ packLoaded: boolean; classifications: TagClassificationMap }>;
   copyText: (text: string) => Promise<{ ok: boolean; error?: string }>;
   onProgress?: (text: string) => Promise<void> | void;
+  /** 연속 우클릭 시 오래된 요청이 최신 클립보드를 덮어쓰지 않도록 확인하는 세대 가드 */
+  isStale?: () => boolean;
 }
 
 export interface ContextQuickCopyOutcome {
   ok: boolean;
+  stale?: boolean;
   copiedCount: number;
   copiedText?: string;
   origin?: 'booru' | 'sidepanel-ai' | 'offscreen-ai';
@@ -48,7 +51,7 @@ export interface ContextQuickCopyOutcome {
   badgeText: string;
   badgeColor: string;
   toastText: string;
-  code?: QuickInferErrorCode | 'FETCH_FAILED' | 'EMPTY_RESULT' | 'COPY_FAILED';
+  code?: QuickInferErrorCode | 'FETCH_FAILED' | 'EMPTY_RESULT' | 'COPY_FAILED' | 'STALE';
 }
 
 function urlBasename(rawUrl: string): string {
@@ -104,15 +107,29 @@ export async function executeContextQuickCopy(
   let elapsedMs: number | undefined;
   let backend: 'webgpu' | 'wasm' | undefined;
 
+  const makeStaleOutcome = (): ContextQuickCopyOutcome => ({
+    ok: false,
+    stale: true,
+    copiedCount: 0,
+    presetLabel: basePresetLabel,
+    badgeText: '',
+    badgeColor: '',
+    toastText: '',
+    code: 'STALE',
+  });
+
   // 1) Booru 포스트 페이지에서 메인 이미지를 우클릭했다면 원본 태그로 즉시 처리
   const booru = await deps.tryExtractBooruPost().catch(() => null);
+  if (deps.isStale?.()) return makeStaleOutcome();
   if (booru && booru.tags.length > 0 && isSameBooruPostImageUrl(req.imageUrl, booru)) {
     rawTags = booru.tags;
     origin = 'booru';
   } else {
     await deps.onProgress?.(`AI 태그 분석 중… (${basePresetLabel})`);
+    if (deps.isStale?.()) return makeStaleOutcome();
 
     const fetched = await deps.fetchImageDataUrl(req.imageUrl);
+    if (deps.isStale?.()) return makeStaleOutcome();
     if (!fetched.ok || !fetched.dataUrl) {
       return {
         ok: false,
@@ -127,6 +144,7 @@ export async function executeContextQuickCopy(
 
     // 2) 열려 있는 사이드 패널에 모델이 이미 로드되어 있으면 재사용 (VRAM 2중 점유 방지)
     let inferRes = await deps.inferViaSidePanel(fetched.dataUrl, settings).catch(() => null);
+    if (deps.isStale?.()) return makeStaleOutcome();
     if (inferRes?.ok && Array.isArray(inferRes.tags)) {
       rawTags = inferRes.tags;
       origin = 'sidepanel-ai';
@@ -135,6 +153,7 @@ export async function executeContextQuickCopy(
     } else {
       // 3) 사이드 패널이 닫혀 있거나 모델 미로드/바쁨이면 Offscreen 백그라운드 추론
       inferRes = await deps.inferViaOffscreen(fetched.dataUrl, settings);
+      if (deps.isStale?.()) return makeStaleOutcome();
       if (!inferRes.ok || !Array.isArray(inferRes.tags)) {
         const isNotReady = inferRes.code === 'MODEL_NOT_READY';
         return {
@@ -163,6 +182,7 @@ export async function executeContextQuickCopy(
   let packAvailable = false;
   if (settings.extractionPreset !== 'raw-all') {
     const cls = await deps.classifyTags(rawTags);
+    if (deps.isStale?.()) return makeStaleOutcome();
     packAvailable = cls.packLoaded;
     classifications = cls.packLoaded ? cls.classifications : undefined;
   }
@@ -191,7 +211,8 @@ export async function executeContextQuickCopy(
     };
   }
 
-  // 5) 클립보드 복사
+  // 5) 클립보드 복사 직전 최신 요청 여부를 다시 검증해 stale 덮어쓰기 차단
+  if (deps.isStale?.()) return makeStaleOutcome();
   const copyRes = await deps.copyText(copyText);
   if (!copyRes.ok) {
     return {

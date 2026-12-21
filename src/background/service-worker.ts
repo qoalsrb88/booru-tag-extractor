@@ -86,6 +86,7 @@ async function registerExtensionRefererRules(): Promise<void> {
 
 let menuUpdateChain: Promise<void> = Promise.resolve();
 let creatingOffscreenPromise: Promise<void> | null = null;
+let quickCopySeq = 0;
 
 function registerContextMenus(): void {
   menuUpdateChain = menuUpdateChain
@@ -187,13 +188,14 @@ async function ensureOffscreenDocument(): Promise<void> {
 }
 
 async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
-  await ensureOffscreenDocument();
   const delays = [0, 60, 140];
   let lastErr: unknown = null;
   for (const delay of delays) {
     if (delay > 0) {
       await new Promise((r) => setTimeout(r, delay));
     }
+    // 직전 유휴 종료(window.close)와 겹친 경우 재시도 시 문서를 다시 생성한다.
+    await ensureOffscreenDocument();
     try {
       const res = (await chrome.runtime.sendMessage(message)) as T | undefined;
       if (res !== undefined) return res;
@@ -208,12 +210,14 @@ async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
   throw lastErr instanceof Error ? lastErr : new Error('Offscreen 문서가 응답하지 않았습니다.');
 }
 
-async function hasOpenSidePanel(): Promise<boolean> {
+async function hasOpenSidePanel(windowId?: number): Promise<boolean> {
   if (typeof chrome.runtime.getContexts !== 'function') return false;
   try {
-    const contexts = await chrome.runtime.getContexts({
+    const filter: chrome.runtime.ContextFilter = {
       contextTypes: [chrome.runtime.ContextType.SIDE_PANEL],
-    });
+      ...(windowId !== undefined ? { windowIds: [windowId] } : {}),
+    };
+    const contexts = await chrome.runtime.getContexts(filter);
     return contexts.length > 0;
   } catch {
     return false;
@@ -223,19 +227,30 @@ async function hasOpenSidePanel(): Promise<boolean> {
 async function fetchImageWithTabFallback(
   imageUrl: string,
   targetTab?: { id?: number; url?: string } | null,
+  frameId?: number,
 ): Promise<FetchImageResponse> {
   const direct = await fetchImageAsDataUrl(imageUrl);
   if (direct.ok) return direct;
 
   const tab = targetTab?.id ? targetTab : await getActiveTab();
   if (tab?.id && !isRestrictedUrl(tab.url)) {
-    const ready = await ensureContentScript(tab.id);
+    const ready = await ensureContentScript(tab.id, frameId);
     if (ready) {
       try {
-        const fallback = (await chrome.tabs.sendMessage(tab.id, {
-          type: 'CAPTURE_IMG_AS_DATA_URL',
-          imageUrl,
-        } satisfies RuntimeMessage)) as FetchImageResponse | undefined;
+        const msgOpts = frameId !== undefined ? { frameId } : undefined;
+        const fallback = (await (msgOpts
+          ? chrome.tabs.sendMessage(
+              tab.id,
+              {
+                type: 'CAPTURE_IMG_AS_DATA_URL',
+                imageUrl,
+              } satisfies RuntimeMessage,
+              msgOpts,
+            )
+          : chrome.tabs.sendMessage(tab.id, {
+              type: 'CAPTURE_IMG_AS_DATA_URL',
+              imageUrl,
+            } satisfies RuntimeMessage))) as FetchImageResponse | undefined;
         if (fallback?.ok && fallback.dataUrl) {
           return fallback;
         }
@@ -251,8 +266,12 @@ async function handleContextQuickCopyClick(
   imageUrl: string,
   pageUrl: string | undefined,
   tab: chrome.tabs.Tab,
+  frameId?: number,
 ): Promise<void> {
   const tabId = tab.id;
+  const windowId = tab.windowId;
+  const reqSeq = ++quickCopySeq;
+  const isStale = () => reqSeq !== quickCopySeq;
   const showPageToast = async (text: string): Promise<void> => {
     if (tabId !== undefined && !isRestrictedUrl(tab.url)) {
       await notifyToast(tabId, text);
@@ -264,6 +283,7 @@ async function handleContextQuickCopyClick(
       { imageUrl, pageUrl },
       {
         loadSettings,
+        isStale,
         tryExtractBooruPost: async () => {
           if (tabId === undefined || !tab.url || !isBooruPostUrl(tab.url)) return null;
           const ready = await ensureContentScript(tabId);
@@ -276,13 +296,14 @@ async function handleContextQuickCopyClick(
             return null;
           }
         },
-        fetchImageDataUrl: (url) => fetchImageWithTabFallback(url, tab),
+        fetchImageDataUrl: (url) => fetchImageWithTabFallback(url, tab, frameId),
         inferViaSidePanel: async (dataUrl, settings) => {
-          if (!(await hasOpenSidePanel())) return null;
+          if (windowId === undefined || !(await hasOpenSidePanel(windowId))) return null;
           try {
             const res = (await chrome.runtime.sendMessage({
               type: 'PANEL_QUICK_INFER',
               target: 'sidepanel',
+              windowId,
               dataUrl,
               presetId: settings.selectedPresetId,
               preferredBackend: settings.preferredBackend,
@@ -312,15 +333,18 @@ async function handleContextQuickCopyClick(
             text,
           }),
         onProgress: async (text) => {
+          if (isStale()) return;
           await flashBadge('…', '#2563eb');
           await showPageToast(text);
         },
       },
     );
 
+    if (outcome.stale || isStale()) return;
     await flashBadge(outcome.badgeText, outcome.badgeColor);
     await showPageToast(outcome.toastText);
   } catch (err) {
+    if (isStale()) return;
     const msg = err instanceof Error ? err.message : String(err);
     await flashBadge('ERR', '#dc2626');
     await showPageToast(`태그 바로 복사 실패: ${msg}`);
@@ -339,18 +363,18 @@ async function flashBadge(text: string, color: string): Promise<void> {
   }
 }
 
-async function ensureContentScript(tabId: number): Promise<boolean> {
+async function ensureContentScript(tabId: number, frameId?: number): Promise<boolean> {
   try {
-    const pong = (await chrome.tabs.sendMessage(tabId, { type: 'PING' })) as
-      | { ok?: boolean }
-      | undefined;
+    const pong = (await (frameId !== undefined
+      ? chrome.tabs.sendMessage(tabId, { type: 'PING' }, { frameId })
+      : chrome.tabs.sendMessage(tabId, { type: 'PING' }))) as { ok?: boolean } | undefined;
     if (pong?.ok) return true;
   } catch {
-    // 아직 주입되지 않은 탭이므로 아래에서 동적 주입 시도
+    // 아직 주입되지 않은 탭/프레임이므로 아래에서 동적 주입 시도
   }
   try {
     await chrome.scripting.executeScript({
-      target: { tabId },
+      target: frameId !== undefined ? { tabId, frameIds: [frameId] } : { tabId },
       files: ['content/content-script.js'],
     });
     return true;
@@ -378,7 +402,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
   // 1) '태그 바로 복사 (현재 프리셋명)' — 사이드 패널을 열지 않고 백그라운드 추론·복사
   if (info.menuItemId === MENU_QUICK_COPY_IMAGE && info.srcUrl) {
-    void handleContextQuickCopyClick(info.srcUrl, info.pageUrl ?? tab.url, tab);
+    void handleContextQuickCopyClick(info.srcUrl, info.pageUrl ?? tab.url, tab, info.frameId);
     return;
   }
 
