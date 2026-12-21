@@ -1,0 +1,181 @@
+import { STORAGE_KEYS } from '../shared/constants';
+import {
+  DEFAULT_VLM_SETTINGS,
+  VLM_PROVIDER_METAS,
+  VLM_PROVIDER_ORDER,
+  type VlmDepth,
+  type VlmMaxDimension,
+  type VlmProviderId,
+  type VlmProviderProfile,
+  type VlmSecrets,
+  type VlmSettings,
+  type VlmStyle,
+} from './types';
+
+function isValidProviderId(value: unknown): value is VlmProviderId {
+  return typeof value === 'string' && (VLM_PROVIDER_ORDER as readonly string[]).includes(value);
+}
+
+function isValidStyle(value: unknown): value is VlmStyle {
+  return value === 'phrases' || value === 'sentences';
+}
+
+function isValidDepth(value: unknown): value is VlmDepth {
+  return value === 'concise' || value === 'standard' || value === 'detailed';
+}
+
+function isValidMaxDimension(value: unknown): value is VlmMaxDimension {
+  return value === 768 || value === 1024 || value === 1536;
+}
+
+/** http/https 스킴 및 기본 형식 검증. 안전한 정규화 URL 또는 null 반환 */
+export function normalizeVlmBaseUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function isLoopbackUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+export function isInsecureRemoteHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' && !isLoopbackUrl(raw);
+  } catch {
+    return false;
+  }
+}
+
+export function mergeVlmSettings(raw: Partial<VlmSettings> | undefined): VlmSettings {
+  if (!raw || typeof raw !== 'object') {
+    return structuredClone(DEFAULT_VLM_SETTINGS);
+  }
+
+  const profiles = {} as Record<VlmProviderId, VlmProviderProfile>;
+  for (const id of VLM_PROVIDER_ORDER) {
+    const fallback = DEFAULT_VLM_SETTINGS.profiles[id];
+    const incoming = raw.profiles?.[id];
+    profiles[id] = {
+      baseUrl: typeof incoming?.baseUrl === 'string' ? incoming.baseUrl.trim() : fallback.baseUrl,
+      model: typeof incoming?.model === 'string' ? incoming.model.trim() : fallback.model,
+    };
+  }
+
+  return {
+    activeProvider: isValidProviderId(raw.activeProvider)
+      ? raw.activeProvider
+      : DEFAULT_VLM_SETTINGS.activeProvider,
+    profiles,
+    style: isValidStyle(raw.style) ? raw.style : DEFAULT_VLM_SETTINGS.style,
+    depth: isValidDepth(raw.depth) ? raw.depth : DEFAULT_VLM_SETTINGS.depth,
+    maxDimension: isValidMaxDimension(raw.maxDimension)
+      ? raw.maxDimension
+      : DEFAULT_VLM_SETTINGS.maxDimension,
+    customInstruction:
+      typeof raw.customInstruction === 'string' ? raw.customInstruction.slice(0, 600) : '',
+  };
+}
+
+export function mergeVlmSecrets(raw: VlmSecrets | undefined): VlmSecrets {
+  if (!raw || typeof raw !== 'object') return {};
+  const cleaned: VlmSecrets = {};
+  for (const id of VLM_PROVIDER_ORDER) {
+    const val = raw[id];
+    if (typeof val === 'string' && val.trim()) {
+      cleaned[id] = val.trim();
+    }
+  }
+  return cleaned;
+}
+
+export async function loadVlmSettings(): Promise<VlmSettings> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return structuredClone(DEFAULT_VLM_SETTINGS);
+  }
+  const result = await chrome.storage.local.get(STORAGE_KEYS.VLM_SETTINGS);
+  return mergeVlmSettings(result[STORAGE_KEYS.VLM_SETTINGS] as Partial<VlmSettings> | undefined);
+}
+
+export async function saveVlmSettings(settings: VlmSettings): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const sanitized = mergeVlmSettings(settings);
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.VLM_SETTINGS]: sanitized,
+  });
+}
+
+export async function loadVlmSecrets(): Promise<VlmSecrets> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return {};
+  }
+  const result = await chrome.storage.local.get(STORAGE_KEYS.VLM_SECRETS);
+  return mergeVlmSecrets(result[STORAGE_KEYS.VLM_SECRETS] as VlmSecrets | undefined);
+}
+
+export async function saveVlmSecrets(secrets: VlmSecrets): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const sanitized = mergeVlmSecrets(secrets);
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.VLM_SECRETS]: sanitized,
+  });
+}
+
+export function isProviderConfigured(
+  providerId: VlmProviderId,
+  settings: VlmSettings,
+  secrets: VlmSecrets,
+): boolean {
+  const meta = VLM_PROVIDER_METAS[providerId];
+  const profile = settings.profiles[providerId];
+  if (!profile) return false;
+  if (!normalizeVlmBaseUrl(profile.baseUrl)) return false;
+  if (!profile.model.trim()) return false;
+  if (meta.requiresApiKey && !(secrets[providerId] ?? '').trim()) {
+    return false;
+  }
+  return true;
+}
+
+/** 클라우드 안전 필터 거절 시 재시도할 수 있는 로컬 백엔드 후보를 찾는다. */
+export function findConfiguredLocalFallbackProvider(
+  currentProvider: VlmProviderId,
+  settings: VlmSettings,
+  secrets: VlmSecrets,
+): VlmProviderId | null {
+  const currentMeta = VLM_PROVIDER_METAS[currentProvider];
+  if (currentMeta.kind === 'local') return null;
+
+  const candidates: VlmProviderId[] = ['ollama', 'lmstudio'];
+  if (
+    currentProvider !== 'custom' &&
+    isLoopbackUrl(settings.profiles.custom.baseUrl)
+  ) {
+    candidates.push('custom');
+  }
+
+  for (const id of candidates) {
+    if (isProviderConfigured(id, settings, secrets)) {
+      return id;
+    }
+  }
+  return null;
+}

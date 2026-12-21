@@ -275,6 +275,87 @@ export function buildCopyText(
   return formatCopyGroupsToText(groups, settings);
 }
 
+/** VLM 자연어 보강 단일 항목을 출력 문법(괄호 이스케이프·문체)에 맞춰 포맷팅 */
+export function formatVlmDetailText(
+  rawText: string,
+  opts: Pick<FormatSettings, 'escapeParens'>,
+  style: 'phrases' | 'sentences',
+): string {
+  let out = rawText.trim().replace(/\s+/g, ' ');
+  if (!out) return '';
+  if (style === 'phrases') {
+    out = out.replace(/[.,;:\s]+$/g, '').trim();
+  } else {
+    out = out.replace(/[,;:\s]+$/g, '').trim();
+    if (out && !/[.!?]$/.test(out)) {
+      out = `${out}.`;
+    }
+  }
+  if (opts.escapeParens) {
+    out = out.replace(/(?<!\\)([()])/g, '\\$1');
+  }
+  return out;
+}
+
+/** 활성화된 VLM 자연어 보강 항목만 문자열로 직렬화 */
+export function buildVlmOnlyCopyText(
+  vlmDetails: readonly string[],
+  settings: Pick<FormatSettings, 'separator' | 'trailingComma' | 'escapeParens'>,
+  vlmStyle: 'phrases' | 'sentences',
+): string {
+  const formatted = vlmDetails
+    .map((d) => formatVlmDetailText(d, settings, vlmStyle))
+    .filter(Boolean);
+  if (formatted.length === 0) return '';
+
+  if (vlmStyle === 'sentences') {
+    return formatted.join(' ');
+  }
+
+  const isComma = settings.separator === 'comma';
+  const joiner = isComma ? ', ' : ' ';
+  const trailing = isComma && settings.trailingComma ? ',' : '';
+  return `${formatted.join(joiner)}${trailing}`;
+}
+
+/**
+ * 기존 태그 그룹 + 활성화된 VLM 자연어 보강 항목을 NAI V5 하이브리드 형식으로 결합한다.
+ * VLM 항목이 없으면 기존 formatCopyGroupsToText와 완전히 동일한 문자열을 반환한다.
+ */
+export function buildCombinedCopyText(
+  groups: readonly CopyOutputGroup[],
+  vlmDetails: readonly string[],
+  settings: Pick<
+    FormatSettings,
+    'separator' | 'trailingComma' | 'lineBreakByCategory' | 'escapeParens'
+  >,
+  vlmStyle: 'phrases' | 'sentences',
+): string {
+  const vlmBlock = buildVlmOnlyCopyText(vlmDetails, settings, vlmStyle);
+  if (!vlmBlock) {
+    return formatCopyGroupsToText(groups, settings);
+  }
+  if (groups.length === 0) {
+    return vlmBlock;
+  }
+
+  const isComma = settings.separator === 'comma';
+  const tagJoiner = isComma ? ', ' : ' ';
+
+  if (settings.lineBreakByCategory) {
+    const tagLines = groups.map((g) => g.formattedTags.join(tagJoiner)).filter(Boolean);
+    if (tagLines.length === 0) return vlmBlock;
+    const lineJoiner = isComma ? ',\n' : '\n';
+    const tagPart = tagLines.join(lineJoiner);
+    return `${tagPart}${lineJoiner}${vlmBlock}`;
+  }
+
+  const allTags = groups.flatMap((g) => g.formattedTags);
+  if (allTags.length === 0) return vlmBlock;
+  const tagPart = allTags.join(tagJoiner);
+  return `${tagPart}${tagJoiner}${vlmBlock}`;
+}
+
 /** Booru 원본 태그와 AI 추론 태그를 비교해 일치/원본전용/AI전용/합집합 산출 */
 export function compareBooruAndAiTags(
   booruTags: readonly TagItem[],

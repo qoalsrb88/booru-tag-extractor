@@ -1,0 +1,592 @@
+import type { PreparedVlmImage } from './image-prepare';
+import { isLikelyRefusalText, type BuiltVlmPrompts } from './prompt-builder';
+import { normalizeVlmBaseUrl } from './storage';
+import {
+  VLM_PROVIDER_METAS,
+  VlmError,
+  type VlmProviderId,
+} from './types';
+
+export interface ProviderCallConfig {
+  provider: VlmProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ProviderRawResponse {
+  text: string;
+}
+
+const GEMINI_BLOCK_REASONS = new Set([
+  'SAFETY',
+  'PROHIBITED_CONTENT',
+  'IMAGE_SAFETY',
+  'BLOCKLIST',
+  'SPII',
+  'RECITATION',
+  'MODEL_ARMOR',
+  'OTHER',
+]);
+
+const GEMINI_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    details: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          category: {
+            type: 'STRING',
+            enum: [
+              'appearance',
+              'outfit',
+              'pose',
+              'expression',
+              'lighting',
+              'background',
+              'object',
+              'style',
+              'general',
+            ],
+          },
+          text: { type: 'STRING' },
+        },
+        required: ['category', 'text'],
+      },
+    },
+  },
+  required: ['details'],
+};
+
+function sanitizeErrorSnippet(raw: string, apiKey?: string): string {
+  let msg = raw.replace(/\s+/g, ' ').trim();
+  if (apiKey && apiKey.length >= 6) {
+    msg = msg.split(apiKey).join('[REDACTED]');
+  }
+  return msg.slice(0, 220);
+}
+
+function extractApiErrorMessage(bodyText: string, apiKey?: string): string {
+  if (!bodyText.trim()) return '';
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: { message?: string; code?: string; type?: string } | string;
+      message?: string;
+    };
+    const fromError =
+      typeof parsed.error === 'string'
+        ? parsed.error
+        : parsed.error?.message || parsed.message || '';
+    if (fromError) return sanitizeErrorSnippet(fromError, apiKey);
+  } catch {
+    // non-JSON body
+  }
+  return sanitizeErrorSnippet(bodyText, apiKey);
+}
+
+function classifyHttpError(
+  status: number,
+  bodyText: string,
+  provider: VlmProviderId,
+  apiKey?: string,
+): VlmError {
+  const detail = extractApiErrorMessage(bodyText, apiKey);
+  const lower = `${bodyText} ${detail}`.toLowerCase();
+
+  if (
+    lower.includes('content_policy') ||
+    lower.includes('content_filter') ||
+    lower.includes('prohibited_content') ||
+    lower.includes('safety_block') ||
+    lower.includes('image_safety') ||
+    (status === 400 && lower.includes('safety'))
+  ) {
+    return new VlmError(
+      'refusal',
+      detail || '안전 정책으로 인해 이 이미지 요청이 차단되었습니다.',
+      { status, provider },
+    );
+  }
+
+  if (status === 401 || status === 403) {
+    return new VlmError(
+      'auth',
+      `인증 실패 (HTTP ${status}): API 키 또는 권한을 확인해 주세요.${detail ? ` (${detail})` : ''}`,
+      { status, provider },
+    );
+  }
+
+  if (status === 429) {
+    return new VlmError(
+      'rate_limit',
+      `요청 한도 초과 (HTTP 429): 잠시 후 다시 시도해 주세요.${detail ? ` (${detail})` : ''}`,
+      { status, provider },
+    );
+  }
+
+  if (status >= 500) {
+    return new VlmError(
+      'server',
+      `VLM 서버 오류 (HTTP ${status})${detail ? `: ${detail}` : ''}`,
+      { status, provider },
+    );
+  }
+
+  return new VlmError(
+    'invalid_response',
+    `요청 실패 (HTTP ${status})${detail ? `: ${detail}` : ''}`,
+    { status, provider },
+  );
+}
+
+function validateConfig(config: ProviderCallConfig): { baseUrl: string; model: string; apiKey: string } {
+  const meta = VLM_PROVIDER_METAS[config.provider];
+  const baseUrl = normalizeVlmBaseUrl(config.baseUrl);
+  if (!baseUrl) {
+    throw new VlmError(
+      'invalid_config',
+      '올바른 API Base URL(http:// 또는 https://)을 입력해 주세요.',
+      { provider: config.provider },
+    );
+  }
+  const model = config.model.trim();
+  if (!model) {
+    throw new VlmError('invalid_config', '사용할 VLM 모델 ID를 입력해 주세요.', {
+      provider: config.provider,
+    });
+  }
+  const apiKey = (config.apiKey ?? '').trim();
+  if (meta.requiresApiKey && !apiKey) {
+    throw new VlmError('auth', `${meta.shortLabel} API 키가 설정되지 않았습니다.`, {
+      provider: config.provider,
+    });
+  }
+  return { baseUrl, model, apiKey };
+}
+
+function wrapNetworkError(err: unknown, provider: VlmProviderId): VlmError {
+  if (err instanceof VlmError) return err;
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return new VlmError('aborted', 'VLM 보강 요청을 취소했습니다.', { provider, cause: err });
+  }
+  if (err instanceof Error && err.name === 'AbortError') {
+    return new VlmError('aborted', 'VLM 보강 요청을 취소했습니다.', { provider, cause: err });
+  }
+  const meta = VLM_PROVIDER_METAS[provider];
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const hint =
+    meta.kind === 'local'
+      ? `${meta.shortLabel} 로컬 서버가 실행 중인지, 주소(${meta.defaultBaseUrl})가 맞는지 확인해 주세요.`
+      : '네트워크 연결과 엔드포인트 주소를 확인해 주세요.';
+  return new VlmError('network', `연결 실패: ${hint} (${rawMsg})`, {
+    provider,
+    cause: err,
+  });
+}
+
+async function callGeminiVision(
+  config: ProviderCallConfig,
+  prompts: BuiltVlmPrompts,
+  image: PreparedVlmImage,
+): Promise<ProviderRawResponse> {
+  const { baseUrl, model, apiKey } = validateConfig(config);
+  const fetchFn = config.fetchImpl ?? fetch;
+  const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+
+  const body = {
+    systemInstruction: {
+      parts: [{ text: prompts.systemPrompt }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: image.mimeType,
+              data: image.base64,
+            },
+          },
+          { text: prompts.userPrompt },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.3,
+      responseMimeType: 'application/json',
+      responseSchema: GEMINI_RESPONSE_SCHEMA,
+    },
+  };
+
+  let res: Response;
+  try {
+    res = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: config.signal,
+    });
+  } catch (err) {
+    throw wrapNetworkError(err, config.provider);
+  }
+
+  const rawBody = await res.text();
+  if (!res.ok) {
+    throw classifyHttpError(res.status, rawBody, config.provider, apiKey);
+  }
+
+  let data: {
+    promptFeedback?: { blockReason?: string; blockReasonMessage?: string };
+    candidates?: Array<{
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+  try {
+    data = JSON.parse(rawBody);
+  } catch (err) {
+    throw new VlmError('invalid_response', 'Gemini 응답 JSON을 해석하지 못했습니다.', {
+      provider: config.provider,
+      cause: err,
+    });
+  }
+
+  const blockReason = data.promptFeedback?.blockReason;
+  if (blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
+    throw new VlmError(
+      'refusal',
+      `Gemini 안전 필터가 요청을 차단했습니다 (${blockReason}).`,
+      { provider: config.provider },
+    );
+  }
+
+  const candidate = data.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+  if (finishReason && GEMINI_BLOCK_REASONS.has(finishReason)) {
+    throw new VlmError(
+      'refusal',
+      `Gemini 안전 필터로 응답이 중단되었습니다 (${finishReason}).`,
+      { provider: config.provider },
+    );
+  }
+
+  const text = (candidate?.content?.parts ?? [])
+    .map((part) => (typeof part.text === 'string' ? part.text : ''))
+    .join('\n')
+    .trim();
+
+  if (!text) {
+    throw new VlmError('invalid_response', 'Gemini 응답 본문이 비어 있습니다.', {
+      provider: config.provider,
+    });
+  }
+
+  return { text };
+}
+
+function buildOpenAiHeaders(provider: VlmProviderId, apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  if (provider === 'openrouter') {
+    headers['X-Title'] = 'Booru Tag Extractor';
+  }
+  return headers;
+}
+
+function extractOpenAiMessageText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
+async function callOpenAiCompatibleVision(
+  config: ProviderCallConfig,
+  prompts: BuiltVlmPrompts,
+  image: PreparedVlmImage,
+): Promise<ProviderRawResponse> {
+  const { baseUrl, model, apiKey } = validateConfig(config);
+  const fetchFn = config.fetchImpl ?? fetch;
+  const endpoint = `${baseUrl}/chat/completions`;
+  const headers = buildOpenAiHeaders(config.provider, apiKey);
+
+  const makePayload = (withJsonFormat: boolean) => ({
+    model,
+    temperature: 0.3,
+    ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    messages: [
+      { role: 'system', content: prompts.systemPrompt },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompts.userPrompt },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${image.mimeType};base64,${image.base64}`,
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const preferJsonFormat =
+    config.provider === 'openai' ||
+    config.provider === 'openrouter' ||
+    config.provider === 'ollama';
+
+  const sendRequest = async (withJsonFormat: boolean) => {
+    let res: Response;
+    try {
+      res = await fetchFn(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makePayload(withJsonFormat)),
+        signal: config.signal,
+      });
+    } catch (err) {
+      throw wrapNetworkError(err, config.provider);
+    }
+    const rawBody = await res.text();
+    return { res, rawBody };
+  };
+
+  let { res, rawBody } = await sendRequest(preferJsonFormat);
+  if (
+    !res.ok &&
+    preferJsonFormat &&
+    (res.status === 400 || res.status === 422) &&
+    /response_format|json_object|unsupported/i.test(rawBody)
+  ) {
+    ({ res, rawBody } = await sendRequest(false));
+  }
+
+  if (!res.ok) {
+    throw classifyHttpError(res.status, rawBody, config.provider, apiKey);
+  }
+
+  let data: {
+    choices?: Array<{
+      finish_reason?: string | null;
+      message?: {
+        content?: unknown;
+        refusal?: string | null;
+      };
+    }>;
+  };
+  try {
+    data = JSON.parse(rawBody);
+  } catch (err) {
+    throw new VlmError('invalid_response', 'VLM 응답 JSON을 해석하지 못했습니다.', {
+      provider: config.provider,
+      cause: err,
+    });
+  }
+
+  const choice = data.choices?.[0];
+  if (choice?.message?.refusal) {
+    throw new VlmError(
+      'refusal',
+      sanitizeErrorSnippet(choice.message.refusal, apiKey) ||
+        '모델이 안전 정책으로 요청을 거절했습니다.',
+      { provider: config.provider },
+    );
+  }
+  if (choice?.finish_reason === 'content_filter') {
+    throw new VlmError('refusal', '콘텐츠 필터로 인해 응답이 차단되었습니다.', {
+      provider: config.provider,
+    });
+  }
+
+  const text = extractOpenAiMessageText(choice?.message?.content);
+  if (!text) {
+    throw new VlmError('invalid_response', 'VLM 응답 본문이 비어 있습니다.', {
+      provider: config.provider,
+    });
+  }
+
+  if (isLikelyRefusalText(text)) {
+    throw new VlmError('refusal', '모델이 안전 정책으로 이 이미지 분석을 거절했습니다.', {
+      provider: config.provider,
+    });
+  }
+
+  return { text };
+}
+
+export async function callVlmVision(
+  config: ProviderCallConfig,
+  prompts: BuiltVlmPrompts,
+  image: PreparedVlmImage,
+): Promise<ProviderRawResponse> {
+  const meta = VLM_PROVIDER_METAS[config.provider];
+  if (meta.apiFormat === 'gemini') {
+    return callGeminiVision(config, prompts, image);
+  }
+  return callOpenAiCompatibleVision(config, prompts, image);
+}
+
+/** 프로바이더에서 사용 가능한 모델 목록을 조회한다 (Ollama /api/tags, OpenAI /models, Gemini /models). */
+export async function listVlmModels(
+  config: Omit<ProviderCallConfig, 'model'>,
+): Promise<string[]> {
+  const meta = VLM_PROVIDER_METAS[config.provider];
+  const baseUrl = normalizeVlmBaseUrl(config.baseUrl);
+  if (!baseUrl) {
+    throw new VlmError('invalid_config', '올바른 API Base URL을 입력해 주세요.', {
+      provider: config.provider,
+    });
+  }
+  const apiKey = (config.apiKey ?? '').trim();
+  if (meta.requiresApiKey && !apiKey) {
+    throw new VlmError('auth', `${meta.shortLabel} API 키를 먼저 입력해 주세요.`, {
+      provider: config.provider,
+    });
+  }
+
+  const fetchFn = config.fetchImpl ?? fetch;
+
+  if (meta.apiFormat === 'gemini') {
+    let res: Response;
+    try {
+      res = await fetchFn(`${baseUrl}/models`, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': apiKey },
+        signal: config.signal,
+      });
+    } catch (err) {
+      throw wrapNetworkError(err, config.provider);
+    }
+    const raw = await res.text();
+    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+    const data = JSON.parse(raw) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    return (data.models ?? [])
+      .filter((m) =>
+        Array.isArray(m.supportedGenerationMethods)
+          ? m.supportedGenerationMethods.includes('generateContent')
+          : true,
+      )
+      .map((m) => (m.name ?? '').replace(/^models\//, '').trim())
+      .filter(Boolean);
+  }
+
+  if (config.provider === 'ollama') {
+    try {
+      const origin = new URL(baseUrl).origin;
+      const tagsRes = await fetchFn(`${origin}/api/tags`, {
+        method: 'GET',
+        signal: config.signal,
+      });
+      if (tagsRes.ok) {
+        const data = (await tagsRes.json()) as { models?: Array<{ name?: string }> };
+        const names = (data.models ?? [])
+          .map((m) => (m.name ?? '').trim())
+          .filter(Boolean);
+        if (names.length > 0) return names;
+      }
+    } catch (err) {
+      if (
+        (err instanceof DOMException || err instanceof Error) &&
+        err.name === 'AbortError'
+      ) {
+        throw wrapNetworkError(err, config.provider);
+      }
+      // /api/tags 실패 시 표준 /models로 폴백
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetchFn(`${baseUrl}/models`, {
+      method: 'GET',
+      headers: buildOpenAiHeaders(config.provider, apiKey),
+      signal: config.signal,
+    });
+  } catch (err) {
+    throw wrapNetworkError(err, config.provider);
+  }
+  const raw = await res.text();
+  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+
+  const data = JSON.parse(raw) as { data?: Array<{ id?: string }> };
+  return (data.data ?? [])
+    .map((m) => (m.id ?? '').trim())
+    .filter(Boolean);
+}
+
+/** 설정된 엔드포인트·API 키·모델명의 실제 응답 가능 여부를 최소 비용 핑으로 검증한다. */
+export async function testVlmConnection(
+  config: ProviderCallConfig,
+): Promise<{ ok: true; elapsedMs: number; model: string }> {
+  const { baseUrl, model, apiKey } = validateConfig(config);
+  const fetchFn = config.fetchImpl ?? fetch;
+  const meta = VLM_PROVIDER_METAS[config.provider];
+  const startedAt = Date.now();
+
+  if (meta.apiFormat === 'gemini') {
+    let res: Response;
+    try {
+      res = await fetchFn(`${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Reply OK.' }] }],
+          generationConfig: { maxOutputTokens: 8, temperature: 0 },
+        }),
+        signal: config.signal,
+      });
+    } catch (err) {
+      throw wrapNetworkError(err, config.provider);
+    }
+    const raw = await res.text();
+    if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+    return { ok: true, elapsedMs: Date.now() - startedAt, model };
+  }
+
+  let res: Response;
+  try {
+    res = await fetchFn(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: buildOpenAiHeaders(config.provider, apiKey),
+      body: JSON.stringify({
+        model,
+        max_tokens: 8,
+        temperature: 0,
+        messages: [{ role: 'user', content: 'Reply OK.' }],
+      }),
+      signal: config.signal,
+    });
+  } catch (err) {
+    throw wrapNetworkError(err, config.provider);
+  }
+  const raw = await res.text();
+  if (!res.ok) throw classifyHttpError(res.status, raw, config.provider, apiKey);
+  return { ok: true, elapsedMs: Date.now() - startedAt, model };
+}

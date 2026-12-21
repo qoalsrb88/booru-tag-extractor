@@ -51,15 +51,46 @@ import {
 } from '../shared/update-check';
 import {
   buildBlacklistSet,
+  buildCombinedCopyText,
   buildCopyGroups,
-  buildCopyText,
+  buildVlmOnlyCopyText,
   compareBooruAndAiTags,
   formatSingleTag,
+  formatVlmDetailText,
   normalizeTagName,
   parseBlacklistInput,
   selectDisplayTags,
   type CopyOutputGroup,
 } from '../shared/tag-format';
+import { VlmClient } from '../vlm/client';
+import { listVlmModels, testVlmConnection } from '../vlm/providers';
+import {
+  findConfiguredLocalFallbackProvider,
+  isInsecureRemoteHttpUrl,
+  isProviderConfigured,
+  loadVlmSecrets,
+  loadVlmSettings,
+  normalizeVlmBaseUrl,
+  saveVlmSecrets,
+  saveVlmSettings,
+} from '../vlm/storage';
+import {
+  DEFAULT_VLM_SETTINGS,
+  VLM_DETAIL_CATEGORY_LABELS,
+  VLM_DETAIL_CATEGORY_RGB,
+  VLM_PREVIEW_RGB,
+  VLM_PROVIDER_METAS,
+  VLM_PROVIDER_ORDER,
+  VlmError,
+  type VlmDepth,
+  type VlmDetailItem,
+  type VlmEnrichResult,
+  type VlmMaxDimension,
+  type VlmProviderId,
+  type VlmSecrets,
+  type VlmSettings,
+  type VlmStyle,
+} from '../vlm/types';
 import type {
   BooruExtractResult,
   ExecutionBackend,
@@ -88,9 +119,16 @@ const SITE_LABELS: Record<string, string> = {
 };
 
 const workerClient = new InferenceWorkerClient();
+const vlmClient = new VlmClient();
 
 const state = {
   settings: structuredClone(DEFAULT_SETTINGS) as FormatSettings,
+  vlmSettings: structuredClone(DEFAULT_VLM_SETTINGS) as VlmSettings,
+  vlmSecrets: {} as VlmSecrets,
+  vlmResult: null as VlmEnrichResult | null,
+  disabledVlmIds: new Set<string>(),
+  isEnrichingVlm: false,
+  vlmAbort: null as AbortController | null,
   activeTab: 'tags' as ActiveTabName,
   currentWindowId: undefined as number | undefined,
   booruResult: null as BooruExtractResult | null,
@@ -135,6 +173,13 @@ const state = {
 
 function bumpTargetGen(): number {
   state.targetGen += 1;
+  if (state.vlmAbort) {
+    state.vlmAbort.abort();
+    state.vlmAbort = null;
+  }
+  state.isEnrichingVlm = false;
+  state.vlmResult = null;
+  state.disabledVlmIds.clear();
   return state.targetGen;
 }
 
@@ -167,6 +212,7 @@ const dom = {
   timingMeta: el<HTMLSpanElement>('timing-meta'),
   targetCaption: el<HTMLDivElement>('target-caption'),
   btnRunAi: el<HTMLButtonElement>('btn-run-ai'),
+  btnRunVlm: el<HTMLButtonElement>('btn-run-vlm'),
   btnOpenLocalImg: el<HTMLButtonElement>('btn-open-local-img'),
   btnEmptyScan: el<HTMLButtonElement>('btn-empty-scan'),
   btnEmptyUpload: el<HTMLButtonElement>('btn-empty-upload'),
@@ -198,6 +244,14 @@ const dom = {
   optTrailingComma: el<HTMLInputElement>('opt-trailing-comma'),
   optUnderscore: el<HTMLInputElement>('opt-underscore'),
   btnResetToggles: el<HTMLButtonElement>('btn-reset-toggles'),
+
+  vlmDetailsCard: el<HTMLElement>('vlm-details-card'),
+  vlmDetailsMeta: el<HTMLSpanElement>('vlm-details-meta'),
+  btnVlmToggleAll: el<HTMLButtonElement>('btn-vlm-toggle-all'),
+  btnVlmCopyOnly: el<HTMLButtonElement>('btn-vlm-copy-only'),
+  btnVlmRegenerate: el<HTMLButtonElement>('btn-vlm-regenerate'),
+  vlmStaleHint: el<HTMLDivElement>('vlm-stale-hint'),
+  vlmChipList: el<HTMLDivElement>('vlm-chip-list'),
 
   tagGroups: el<HTMLElement>('tag-groups'),
   copyBoxCard: el<HTMLElement>('copy-box-card'),
@@ -232,6 +286,28 @@ const dom = {
   btnSaveBlacklist: el<HTMLButtonElement>('btn-save-blacklist'),
   blacklistCount: el<HTMLSpanElement>('blacklist-count'),
 
+  vlmSettingsCard: el<HTMLElement>('vlm-settings-card'),
+  vlmConfigPill: el<HTMLSpanElement>('vlm-config-pill'),
+  selectVlmProvider: el<HTMLSelectElement>('select-vlm-provider'),
+  vlmProviderDesc: el<HTMLParagraphElement>('vlm-provider-desc'),
+  inputVlmBaseUrl: el<HTMLInputElement>('input-vlm-base-url'),
+  vlmHttpWarn: el<HTMLParagraphElement>('vlm-http-warn'),
+  inputVlmModel: el<HTMLInputElement>('input-vlm-model'),
+  btnVlmFetchModels: el<HTMLButtonElement>('btn-vlm-fetch-models'),
+  selectVlmModelList: el<HTMLSelectElement>('select-vlm-model-list'),
+  labelVlmApiKey: el<HTMLLabelElement>('label-vlm-api-key'),
+  inputVlmApiKey: el<HTMLInputElement>('input-vlm-api-key'),
+  btnVlmToggleKey: el<HTMLButtonElement>('btn-vlm-toggle-key'),
+  btnVlmClearKey: el<HTMLButtonElement>('btn-vlm-clear-key'),
+  btnVlmSave: el<HTMLButtonElement>('btn-vlm-save'),
+  btnVlmTest: el<HTMLButtonElement>('btn-vlm-test'),
+  vlmTestStatus: el<HTMLDivElement>('vlm-test-status'),
+  selectVlmStyle: el<HTMLSelectElement>('select-vlm-style'),
+  selectVlmDepth: el<HTMLSelectElement>('select-vlm-depth'),
+  selectVlmMaxDim: el<HTMLSelectElement>('select-vlm-max-dim'),
+  textareaVlmCustom: el<HTMLTextAreaElement>('textarea-vlm-custom'),
+  vlmFallbackHint: el<HTMLParagraphElement>('vlm-fallback-hint'),
+
   updateCard: el<HTMLElement>('update-card'),
   currentVersionPill: el<HTMLSpanElement>('current-version-pill'),
   updateStatusLine: el<HTMLDivElement>('update-status-line'),
@@ -250,14 +326,30 @@ function showToast(text: string): void {
   }, 1800);
 }
 
-function showBanner(type: 'info' | 'warn' | 'error' | null, text = ''): void {
+function showBanner(
+  type: 'info' | 'warn' | 'error' | null,
+  text = '',
+  action?: { label: string; onClick: () => void },
+): void {
+  dom.banner.replaceChildren();
   if (!type || !text) {
     dom.banner.className = 'banner is-hidden';
-    dom.banner.textContent = '';
     return;
   }
   dom.banner.className = `banner ${type}`;
-  dom.banner.textContent = text;
+  const textNode = document.createElement('span');
+  textNode.className = 'banner-text';
+  textNode.textContent = text;
+  dom.banner.appendChild(textNode);
+
+  if (action) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'banner-action-btn';
+    btn.textContent = action.label;
+    btn.addEventListener('click', action.onClick);
+    dom.banner.appendChild(btn);
+  }
 }
 
 function formatMb(bytes: number): string {
@@ -551,6 +643,23 @@ function renderTargetCard(): void {
   }
 
   dom.btnRunAi.disabled = isBusy;
+  if (state.isEnrichingVlm) {
+    dom.btnRunVlm.textContent = 'V5 취소';
+    dom.btnRunVlm.classList.add('is-busy');
+    dom.btnRunVlm.title = '진행 중인 VLM 보강 요청을 취소합니다';
+  } else {
+    const activeMeta = VLM_PROVIDER_METAS[state.vlmSettings.activeProvider];
+    const configured = isProviderConfigured(
+      state.vlmSettings.activeProvider,
+      state.vlmSettings,
+      state.vlmSecrets,
+    );
+    dom.btnRunVlm.textContent = state.vlmResult ? 'V5 재보강' : 'V5 보강';
+    dom.btnRunVlm.classList.remove('is-busy');
+    dom.btnRunVlm.title = configured
+      ? `${activeMeta.shortLabel}(${state.vlmSettings.profiles[state.vlmSettings.activeProvider].model})로 빠진 디테일 심층 보강`
+      : 'VLM 백엔드를 설정하면 빠진 디테일을 NAI v5 자연어로 보강할 수 있습니다';
+  }
   dom.timingMeta.textContent =
     state.aiElapsedMs > 0 && state.aiBackendUsed
       ? `${state.aiBackendUsed.toUpperCase()} · ${state.aiElapsedMs}ms`
@@ -666,12 +775,97 @@ function createTagChipElement(
   return chip;
 }
 
+function getEnabledVlmDetailTexts(): string[] {
+  if (!state.vlmResult) return [];
+  return state.vlmResult.items
+    .filter((item) => !state.disabledVlmIds.has(item.id))
+    .map((item) => item.text);
+}
+
+function getEffectiveVlmStyle(): VlmStyle {
+  return state.vlmResult?.style ?? state.vlmSettings.style;
+}
+
+function renderVlmDetailsCard(): void {
+  const result = state.vlmResult;
+  if (!result || result.items.length === 0) {
+    dom.vlmDetailsCard.classList.add('is-hidden');
+    dom.vlmChipList.replaceChildren();
+    return;
+  }
+
+  dom.vlmDetailsCard.classList.remove('is-hidden');
+  const meta = VLM_PROVIDER_METAS[result.provider];
+  const enabledCount = result.items.filter((it) => !state.disabledVlmIds.has(it.id)).length;
+  const timingLabel = result.fromCache
+    ? '캐시'
+    : result.elapsedMs >= 1000
+      ? `${(result.elapsedMs / 1000).toFixed(1)}s`
+      : `${result.elapsedMs}ms`;
+  const parts = [
+    `${meta.shortLabel} · ${timingLabel}`,
+    `${enabledCount}/${result.items.length}개`,
+  ];
+  if (result.fallbackParsed) parts.push('폴백 파싱');
+  dom.vlmDetailsMeta.textContent = parts.join(' · ');
+
+  dom.btnVlmToggleAll.textContent = enabledCount > 0 ? '전체 끄기' : '전체 켜기';
+  dom.btnVlmCopyOnly.disabled = enabledCount === 0;
+  dom.btnVlmRegenerate.disabled = state.isEnrichingVlm;
+
+  if (result.extractionPreset !== state.settings.extractionPreset) {
+    dom.vlmStaleHint.textContent = `현재 프리셋('${getPresetLabel(state.settings.extractionPreset)}')과 다릅니다. '다시 생성'으로 현재 프리셋에 맞게 갱신할 수 있습니다.`;
+    dom.vlmStaleHint.classList.remove('is-hidden');
+  } else {
+    dom.vlmStaleHint.classList.add('is-hidden');
+    dom.vlmStaleHint.textContent = '';
+  }
+
+  dom.vlmChipList.replaceChildren();
+  for (const item of result.items) {
+    const disabled = state.disabledVlmIds.has(item.id);
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `vlm-chip${disabled ? ' is-disabled' : ''}`;
+    chip.style.setProperty('--chip-rgb', VLM_DETAIL_CATEGORY_RGB[item.category]);
+    chip.title = disabled
+      ? '클릭: 복사 프롬프트에 다시 포함'
+      : '클릭: 복사 프롬프트에서 제외';
+
+    const cat = document.createElement('span');
+    cat.className = 'vlm-chip-cat';
+    cat.textContent = VLM_DETAIL_CATEGORY_LABELS[item.category];
+
+    const txt = document.createElement('span');
+    txt.className = 'vlm-chip-text';
+    txt.textContent = formatVlmDetailText(item.text, state.settings, result.style);
+
+    chip.append(cat, txt);
+    chip.addEventListener('click', () => {
+      if (state.disabledVlmIds.has(item.id)) {
+        state.disabledVlmIds.delete(item.id);
+      } else {
+        state.disabledVlmIds.add(item.id);
+      }
+      renderTagsAndFooter();
+    });
+    dom.vlmChipList.appendChild(chip);
+  }
+}
+
 function renderCopyPreview(
   groups: readonly CopyOutputGroup[],
+  vlmTexts: readonly string[],
+  vlmStyle: VlmStyle,
   placeholderText: string,
 ): void {
   dom.copyPreview.replaceChildren();
-  if (groups.length === 0) {
+  const formattedVlm = vlmTexts
+    .map((t) => formatVlmDetailText(t, state.settings, vlmStyle))
+    .filter(Boolean);
+  const hasVlm = formattedVlm.length > 0;
+
+  if (groups.length === 0 && !hasVlm) {
     const empty = document.createElement('span');
     empty.className = 'copy-preview-placeholder';
     empty.textContent = placeholderText;
@@ -682,11 +876,14 @@ function renderCopyPreview(
   const isComma = state.settings.separator === 'comma';
   const tagJoiner = isComma ? ', ' : ' ';
   const trailing = isComma && state.settings.trailingComma ? ',' : '';
+  const vlmBlockText = hasVlm
+    ? buildVlmOnlyCopyText(formattedVlm, state.settings, vlmStyle)
+    : '';
 
   if (state.settings.lineBreakByCategory) {
     groups.forEach((group, idx) => {
-      const isLast = idx === groups.length - 1;
-      const suffix = !isLast ? (isComma ? ',' : '') : trailing;
+      const isLastOverall = idx === groups.length - 1 && !hasVlm;
+      const suffix = !isLastOverall ? (isComma ? ',' : '') : trailing;
       const row = document.createElement('div');
       row.className = 'preview-row';
 
@@ -699,30 +896,52 @@ function renderCopyPreview(
       row.appendChild(seg);
       dom.copyPreview.appendChild(row);
     });
+
+    if (hasVlm) {
+      const row = document.createElement('div');
+      row.className = 'preview-row';
+      const seg = document.createElement('span');
+      seg.className = 'preview-seg';
+      seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
+      seg.title = `V5 자연어 보강 (${formattedVlm.length}개)`;
+      seg.textContent = vlmBlockText;
+      row.appendChild(seg);
+      dom.copyPreview.appendChild(row);
+    }
     return;
   }
 
   const wrap = document.createElement('div');
   wrap.className = 'preview-inline-wrap';
   groups.forEach((group, idx) => {
-    const isLast = idx === groups.length - 1;
+    const isLastOverall = idx === groups.length - 1 && !hasVlm;
     const seg = document.createElement('span');
     seg.className = 'preview-seg';
     seg.style.setProperty('--grp-rgb', group.rgb);
     seg.title = `${group.label} (${group.formattedTags.length}개)`;
     seg.textContent =
-      isLast && trailing
+      isLastOverall && trailing
         ? `${group.formattedTags.join(tagJoiner)}${trailing}`
         : group.formattedTags.join(tagJoiner);
     wrap.appendChild(seg);
 
-    if (!isLast) {
+    if (!isLastOverall) {
       const sep = document.createElement('span');
       sep.className = 'preview-sep';
       sep.textContent = tagJoiner;
       wrap.appendChild(sep);
     }
   });
+
+  if (hasVlm) {
+    const seg = document.createElement('span');
+    seg.className = 'preview-seg';
+    seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
+    seg.title = `V5 자연어 보강 (${formattedVlm.length}개)`;
+    seg.textContent = vlmBlockText;
+    wrap.appendChild(seg);
+  }
+
   dom.copyPreview.appendChild(wrap);
 }
 
@@ -928,9 +1147,11 @@ function renderTagsAndFooter(): void {
     }
   }
 
+  renderVlmDetailsCard();
+
   if (waitingForClassification) {
     dom.copyCount.textContent = '분류 중…';
-    renderCopyPreview([], 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...');
+    renderCopyPreview([], [], getEffectiveVlmStyle(), 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...');
     dom.copyBoxCard.classList.remove('has-tags');
     dom.btnCopy.disabled = true;
     return;
@@ -943,10 +1164,21 @@ function renderTagsAndFooter(): void {
   };
   const copyGroups = buildCopyGroups(activeTags, state.settings, state.disabledTags, filterOpts);
   const totalSelected = copyGroups.reduce((sum, g) => sum + g.tags.length, 0);
-  dom.copyCount.textContent = `${totalSelected}개 선택`;
-  renderCopyPreview(copyGroups, '복사할 태그가 없습니다.');
-  dom.copyBoxCard.classList.toggle('has-tags', totalSelected > 0);
-  dom.btnCopy.disabled = totalSelected === 0;
+  const enabledVlmTexts = getEnabledVlmDetailTexts();
+  const vlmStyle = getEffectiveVlmStyle();
+
+  if (totalSelected > 0 && enabledVlmTexts.length > 0) {
+    dom.copyCount.textContent = `${totalSelected}개 + V5 ${enabledVlmTexts.length}개`;
+  } else if (enabledVlmTexts.length > 0) {
+    dom.copyCount.textContent = `V5 ${enabledVlmTexts.length}개 선택`;
+  } else {
+    dom.copyCount.textContent = `${totalSelected}개 선택`;
+  }
+
+  renderCopyPreview(copyGroups, enabledVlmTexts, vlmStyle, '복사할 태그가 없습니다.');
+  const hasAnything = totalSelected > 0 || enabledVlmTexts.length > 0;
+  dom.copyBoxCard.classList.toggle('has-tags', hasAnything);
+  dom.btnCopy.disabled = !hasAnything;
 }
 
 function applyPreviewHeight(heightPx: number): void {
@@ -978,6 +1210,234 @@ function syncSettingsControls(): void {
 function syncBlacklistUi(): void {
   dom.textareaBlacklist.value = state.settings.blacklist.join(', ');
   dom.blacklistCount.textContent = `${state.settings.blacklist.length}개 등록됨`;
+}
+
+function openVlmSettingsSection(): void {
+  switchTab('model');
+  dom.vlmSettingsCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function updateVlmHttpWarning(): void {
+  const showWarn = isInsecureRemoteHttpUrl(dom.inputVlmBaseUrl.value);
+  dom.vlmHttpWarn.classList.toggle('is-hidden', !showWarn);
+}
+
+function updateVlmStatusPillsAndHints(): void {
+  const activeId = state.vlmSettings.activeProvider;
+  const activeMeta = VLM_PROVIDER_METAS[activeId];
+  const configured = isProviderConfigured(activeId, state.vlmSettings, state.vlmSecrets);
+
+  if (configured) {
+    dom.vlmConfigPill.className = 'pill pill-vlm';
+    dom.vlmConfigPill.textContent = `${activeMeta.shortLabel} 준비됨`;
+  } else {
+    dom.vlmConfigPill.className = 'pill pill-muted';
+    dom.vlmConfigPill.textContent = '미설정';
+  }
+
+  const localFallback = findConfiguredLocalFallbackProvider(
+    activeId,
+    state.vlmSettings,
+    state.vlmSecrets,
+  );
+  if (activeMeta.kind === 'local') {
+    dom.vlmFallbackHint.textContent =
+      '로컬 VLM은 API 키와 클라우드 안전 필터 없이 내 PC에서 바로 실행됩니다.';
+  } else if (localFallback) {
+    const fbMeta = VLM_PROVIDER_METAS[localFallback];
+    const fbModel = state.vlmSettings.profiles[localFallback].model;
+    dom.vlmFallbackHint.textContent = `안전 필터 거절 시 원클릭 폴백 가능: ${fbMeta.shortLabel} (${fbModel})`;
+  } else {
+    dom.vlmFallbackHint.textContent =
+      '팁: 로컬 Ollama 또는 LM Studio 모델도 함께 설정해 두면 클라우드 거절 시 1클릭으로 재시도할 수 있습니다.';
+  }
+}
+
+function renderVlmProviderOptions(): void {
+  dom.selectVlmProvider.replaceChildren();
+  for (const id of VLM_PROVIDER_ORDER) {
+    const meta = VLM_PROVIDER_METAS[id];
+    const configured = isProviderConfigured(id, state.vlmSettings, state.vlmSecrets);
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = configured ? `${meta.label} [설정됨]` : meta.label;
+    dom.selectVlmProvider.appendChild(opt);
+  }
+  dom.selectVlmProvider.value = state.vlmSettings.activeProvider;
+}
+
+function fillVlmProfileInputs(providerId: VlmProviderId): void {
+  const meta = VLM_PROVIDER_METAS[providerId];
+  const profile = state.vlmSettings.profiles[providerId];
+  dom.vlmProviderDesc.textContent = meta.description;
+  dom.inputVlmBaseUrl.value = profile.baseUrl;
+  dom.inputVlmBaseUrl.placeholder = meta.defaultBaseUrl || 'https://... 또는 http://localhost:...';
+  dom.inputVlmModel.value = profile.model;
+  dom.inputVlmModel.placeholder = meta.modelPlaceholder;
+  dom.labelVlmApiKey.textContent = meta.requiresApiKey
+    ? `${meta.shortLabel} API 키 (필수 · 로컬 저장소 전용)`
+    : `${meta.shortLabel} API 키 (선택 · 로컬 서버는 비워도 됨)`;
+  dom.inputVlmApiKey.value = state.vlmSecrets[providerId] ?? '';
+  dom.inputVlmApiKey.type = 'password';
+  dom.btnVlmToggleKey.textContent = '보기';
+  dom.selectVlmModelList.classList.add('is-hidden');
+  dom.selectVlmModelList.replaceChildren();
+  updateVlmHttpWarning();
+}
+
+function captureCurrentVlmProfileInputs(providerId: VlmProviderId): void {
+  state.vlmSettings.profiles[providerId] = {
+    baseUrl: dom.inputVlmBaseUrl.value.trim(),
+    model: dom.inputVlmModel.value.trim(),
+  };
+  const keyVal = dom.inputVlmApiKey.value.trim();
+  if (keyVal) {
+    state.vlmSecrets[providerId] = keyVal;
+  } else {
+    delete state.vlmSecrets[providerId];
+  }
+}
+
+function syncVlmSettingsUi(): void {
+  renderVlmProviderOptions();
+  fillVlmProfileInputs(state.vlmSettings.activeProvider);
+  dom.selectVlmStyle.value = state.vlmSettings.style;
+  dom.selectVlmDepth.value = state.vlmSettings.depth;
+  dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
+  dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
+  updateVlmStatusPillsAndHints();
+  renderTargetCard();
+}
+
+async function runVlmEnrichOnCurrentTarget(opts?: {
+  providerOverride?: VlmProviderId;
+  forceRefresh?: boolean;
+}): Promise<void> {
+  if (state.isEnrichingVlm) {
+    state.vlmAbort?.abort();
+    return;
+  }
+
+  const providerId = opts?.providerOverride ?? state.vlmSettings.activeProvider;
+  const meta = VLM_PROVIDER_METAS[providerId];
+  if (!isProviderConfigured(providerId, state.vlmSettings, state.vlmSecrets)) {
+    showBanner(
+      'warn',
+      `${meta.shortLabel} 설정(Base URL·모델${meta.requiresApiKey ? '·API 키' : ''})이 필요합니다.`,
+      {
+        label: 'VLM 설정 열기',
+        onClick: () => openVlmSettingsSection(),
+      },
+    );
+    openVlmSettingsSection();
+    return;
+  }
+
+  const genAtStart = state.targetGen;
+  const controller = new AbortController();
+  state.vlmAbort = controller;
+  state.isEnrichingVlm = true;
+  renderTargetCard();
+  renderVlmDetailsCard();
+
+  try {
+    showBanner('info', `${meta.shortLabel}로 이미지 세부 디테일을 심층 분석 중...`);
+
+    let dataUrl = state.currentImageDataUrl;
+    if (!dataUrl) {
+      const targetUrl =
+        state.booruResult?.previewUrl ??
+        state.booruResult?.imageUrl ??
+        state.currentImageUrl;
+      if (!targetUrl) {
+        throw new VlmError('invalid_config', '분석할 이미지가 없습니다.');
+      }
+      const fetched = await fetchImageDataUrlViaSw(targetUrl);
+      if (genAtStart !== state.targetGen || controller.signal.aborted) return;
+      dataUrl = fetched;
+      state.currentImageDataUrl = fetched;
+    }
+
+    const activeTags = getActiveTagList();
+    const packAvailable =
+      state.tagPackAvailable === true ||
+      (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+    const currentGroups = buildCopyGroups(activeTags, state.settings, state.disabledTags, {
+      classifications: packAvailable ? state.classifications : undefined,
+      packAvailable,
+      includedNames: state.includedOverrides,
+    });
+    const anchorTags = currentGroups.flatMap((g) => g.formattedTags);
+
+    const result = await vlmClient.enrich(
+      {
+        imageDataUrl: dataUrl,
+        anchorTags,
+        extractionPreset: state.settings.extractionPreset,
+        includeDesignProps: state.settings.includeDesignProps,
+        providerOverride: providerId,
+        forceRefresh: opts?.forceRefresh,
+        signal: controller.signal,
+      },
+      state.vlmSettings,
+      state.vlmSecrets,
+    );
+
+    if (genAtStart !== state.targetGen || controller.signal.aborted) return;
+
+    state.vlmResult = result;
+    state.disabledVlmIds.clear();
+    showBanner(null);
+    const cacheHint = result.fromCache ? '캐시 복원' : `${result.elapsedMs}ms`;
+    showToast(`V5 보강 완료 (${result.items.length}개 · ${meta.shortLabel} · ${cacheHint})`);
+  } catch (err) {
+    if (genAtStart !== state.targetGen) return;
+    if (err instanceof VlmError && err.code === 'aborted') {
+      showBanner('info', 'V5 보강 요청을 취소했습니다.');
+      return;
+    }
+    if (err instanceof VlmError && err.code === 'refusal') {
+      const localFallback = findConfiguredLocalFallbackProvider(
+        providerId,
+        state.vlmSettings,
+        state.vlmSecrets,
+      );
+      if (localFallback) {
+        const fbMeta = VLM_PROVIDER_METAS[localFallback];
+        showBanner(
+          'warn',
+          `${meta.shortLabel} 안전 필터로 보강이 거절되었습니다 (기존 태그는 그대로 유지됨).`,
+          {
+            label: `로컬 ${fbMeta.shortLabel}로 재시도`,
+            onClick: () =>
+              void runVlmEnrichOnCurrentTarget({
+                providerOverride: localFallback,
+                forceRefresh: true,
+              }),
+          },
+        );
+      } else {
+        showBanner(
+          'warn',
+          `${meta.shortLabel} 안전 필터로 보강이 거절되었습니다. 로컬 Ollama/LM Studio를 설정하면 검열 없이 재시도할 수 있습니다.`,
+          {
+            label: '로컬 VLM 설정',
+            onClick: () => openVlmSettingsSection(),
+          },
+        );
+      }
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    showBanner('error', `V5 보강 실패: ${msg}`);
+  } finally {
+    if (state.vlmAbort === controller) {
+      state.vlmAbort = null;
+      state.isEnrichingVlm = false;
+    }
+    renderTargetCard();
+    renderTagsAndFooter();
+  }
 }
 
 function renderPresetSelect(): void {
@@ -1546,6 +2006,37 @@ function loadDemoPreviewIfRequested(): boolean {
   state.aiBackendUsed = 'webgpu';
   state.compareView = 'compare';
   state.currentImageDataUrl = svgThumb;
+
+  if (params.get('vlm') !== '0') {
+    const demoItems: VlmDetailItem[] = [
+      {
+        id: 'demo-vlm-1',
+        category: 'outfit',
+        text: 'crisp pleated navy skirt with faint stitched hem creases and matte cotton sheen',
+      },
+      {
+        id: 'demo-vlm-2',
+        category: 'appearance',
+        text: 'fine stray hair strands catching soft cyan rim light along the cheeks',
+      },
+      {
+        id: 'demo-vlm-3',
+        category: 'outfit',
+        text: 'semi-sheer satin hair ribbon tied slightly off-center with trailing ends',
+      },
+    ];
+    state.vlmResult = {
+      items: demoItems,
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      style: 'phrases',
+      depth: 'standard',
+      extractionPreset: state.settings.extractionPreset,
+      elapsedMs: 1240,
+      fromCache: false,
+    };
+  }
+
   dom.statusSubtitle.textContent = 'Danbooru 포스트 감지됨 (데모 미리보기)';
   updateBackendBadge();
   renderTargetCard();
@@ -1612,6 +2103,36 @@ function bindEvents(): void {
   });
 
   dom.btnRunAi.addEventListener('click', () => void runAiOnCurrentTarget());
+  dom.btnRunVlm.addEventListener('click', () => void runVlmEnrichOnCurrentTarget());
+
+  dom.btnVlmToggleAll.addEventListener('click', () => {
+    if (!state.vlmResult) return;
+    const enabledCount = state.vlmResult.items.filter(
+      (it) => !state.disabledVlmIds.has(it.id),
+    ).length;
+    if (enabledCount > 0) {
+      for (const it of state.vlmResult.items) state.disabledVlmIds.add(it.id);
+    } else {
+      state.disabledVlmIds.clear();
+    }
+    renderTagsAndFooter();
+  });
+
+  dom.btnVlmCopyOnly.addEventListener('click', async () => {
+    const texts = getEnabledVlmDetailTexts();
+    const out = buildVlmOnlyCopyText(texts, state.settings, getEffectiveVlmStyle());
+    if (!out) return;
+    try {
+      await navigator.clipboard.writeText(out);
+      showToast('V5 자연어 보강만 복사했습니다.');
+    } catch {
+      showBanner('error', '클립보드 복사에 실패했습니다.');
+    }
+  });
+
+  dom.btnVlmRegenerate.addEventListener('click', () => {
+    void runVlmEnrichOnCurrentTarget({ forceRefresh: true });
+  });
 
   for (const btn of dom.compareButtons) {
     btn.addEventListener('click', () => {
@@ -1702,6 +2223,7 @@ function bindEvents(): void {
   dom.btnResetToggles.addEventListener('click', () => {
     state.disabledTags.clear();
     state.includedOverrides.clear();
+    state.disabledVlmIds.clear();
     renderTagsAndFooter();
     showToast('선택 상태를 프리셋 기본으로 복원했습니다.');
   });
@@ -1712,11 +2234,17 @@ function bindEvents(): void {
     const packAvailable =
       state.tagPackAvailable === true ||
       (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
-    const text = buildCopyText(activeTags, state.settings, state.disabledTags, {
+    const groups = buildCopyGroups(activeTags, state.settings, state.disabledTags, {
       classifications: packAvailable ? state.classifications : undefined,
       packAvailable,
       includedNames: state.includedOverrides,
     });
+    const text = buildCombinedCopyText(
+      groups,
+      getEnabledVlmDetailTexts(),
+      state.settings,
+      getEffectiveVlmStyle(),
+    );
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -1887,6 +2415,148 @@ function bindEvents(): void {
     showToast(`블랙리스트 ${state.settings.blacklist.length}개 저장 완료`);
   });
 
+  // VLM 심층 보강 설정 이벤트
+  dom.selectVlmProvider.addEventListener('change', () => {
+    const prevProvider = state.vlmSettings.activeProvider;
+    captureCurrentVlmProfileInputs(prevProvider);
+    const nextProvider = dom.selectVlmProvider.value as VlmProviderId;
+    state.vlmSettings.activeProvider = nextProvider;
+    fillVlmProfileInputs(nextProvider);
+    dom.vlmTestStatus.classList.add('is-hidden');
+    updateVlmStatusPillsAndHints();
+    renderTargetCard();
+    void saveVlmSettings(state.vlmSettings);
+  });
+
+  dom.inputVlmBaseUrl.addEventListener('input', () => {
+    updateVlmHttpWarning();
+  });
+
+  dom.btnVlmToggleKey.addEventListener('click', () => {
+    const revealing = dom.inputVlmApiKey.type === 'password';
+    dom.inputVlmApiKey.type = revealing ? 'text' : 'password';
+    dom.btnVlmToggleKey.textContent = revealing ? '숨김' : '보기';
+  });
+
+  dom.btnVlmClearKey.addEventListener('click', async () => {
+    const activeId = state.vlmSettings.activeProvider;
+    dom.inputVlmApiKey.value = '';
+    delete state.vlmSecrets[activeId];
+    await saveVlmSecrets(state.vlmSecrets);
+    renderVlmProviderOptions();
+    updateVlmStatusPillsAndHints();
+    renderTargetCard();
+    showToast(`${VLM_PROVIDER_METAS[activeId].shortLabel} API 키를 삭제했습니다.`);
+  });
+
+  dom.btnVlmSave.addEventListener('click', async () => {
+    const activeId = state.vlmSettings.activeProvider;
+    const rawUrl = dom.inputVlmBaseUrl.value.trim();
+    if (rawUrl && !normalizeVlmBaseUrl(rawUrl)) {
+      dom.vlmTestStatus.textContent = '올바른 http:// 또는 https:// Base URL을 입력해 주세요.';
+      dom.vlmTestStatus.classList.remove('is-hidden');
+      return;
+    }
+    captureCurrentVlmProfileInputs(activeId);
+    state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
+    await Promise.all([
+      saveVlmSettings(state.vlmSettings),
+      saveVlmSecrets(state.vlmSecrets),
+    ]);
+    renderVlmProviderOptions();
+    updateVlmStatusPillsAndHints();
+    renderTargetCard();
+    dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 설정을 저장했습니다.`;
+    dom.vlmTestStatus.classList.remove('is-hidden');
+    showToast('VLM 설정을 저장했습니다.');
+  });
+
+  dom.btnVlmFetchModels.addEventListener('click', async () => {
+    const activeId = state.vlmSettings.activeProvider;
+    dom.btnVlmFetchModels.disabled = true;
+    dom.vlmTestStatus.textContent = '사용 가능한 모델 목록을 조회 중...';
+    dom.vlmTestStatus.classList.remove('is-hidden');
+    try {
+      const models = await listVlmModels({
+        provider: activeId,
+        baseUrl: dom.inputVlmBaseUrl.value.trim(),
+        apiKey: dom.inputVlmApiKey.value.trim(),
+      });
+      if (models.length === 0) {
+        dom.selectVlmModelList.classList.add('is-hidden');
+        dom.vlmTestStatus.textContent = '조회된 모델이 없습니다. 모델 ID를 직접 입력해 주세요.';
+        return;
+      }
+      dom.selectVlmModelList.replaceChildren();
+      const head = document.createElement('option');
+      head.value = '';
+      head.textContent = `조회된 모델 ${models.length}개 중 선택...`;
+      dom.selectVlmModelList.appendChild(head);
+      for (const m of models.slice(0, 120)) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        dom.selectVlmModelList.appendChild(opt);
+      }
+      dom.selectVlmModelList.classList.remove('is-hidden');
+      dom.vlmTestStatus.textContent = `모델 ${models.length}개를 불러왔습니다. 목록에서 선택 후 저장하세요.`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      dom.vlmTestStatus.textContent = `모델 목록 조회 실패: ${msg}`;
+    } finally {
+      dom.btnVlmFetchModels.disabled = false;
+    }
+  });
+
+  dom.selectVlmModelList.addEventListener('change', () => {
+    const picked = dom.selectVlmModelList.value.trim();
+    if (!picked) return;
+    dom.inputVlmModel.value = picked;
+    showToast(`모델 선택됨: ${picked} (저장 버튼을 눌러 확정하세요)`);
+  });
+
+  dom.btnVlmTest.addEventListener('click', async () => {
+    const activeId = state.vlmSettings.activeProvider;
+    dom.btnVlmTest.disabled = true;
+    dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 연결을 테스트 중...`;
+    dom.vlmTestStatus.classList.remove('is-hidden');
+    try {
+      const res = await testVlmConnection({
+        provider: activeId,
+        baseUrl: dom.inputVlmBaseUrl.value.trim(),
+        model: dom.inputVlmModel.value.trim(),
+        apiKey: dom.inputVlmApiKey.value.trim(),
+      });
+      dom.vlmTestStatus.textContent = `연결 성공! (${res.model} · ${res.elapsedMs}ms)`;
+      showToast('VLM 연결 테스트 성공!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      dom.vlmTestStatus.textContent = `연결 실패: ${msg}`;
+    } finally {
+      dom.btnVlmTest.disabled = false;
+    }
+  });
+
+  dom.selectVlmStyle.addEventListener('change', () => {
+    state.vlmSettings.style = dom.selectVlmStyle.value as VlmStyle;
+    void saveVlmSettings(state.vlmSettings);
+  });
+
+  dom.selectVlmDepth.addEventListener('change', () => {
+    state.vlmSettings.depth = dom.selectVlmDepth.value as VlmDepth;
+    void saveVlmSettings(state.vlmSettings);
+  });
+
+  dom.selectVlmMaxDim.addEventListener('change', () => {
+    state.vlmSettings.maxDimension = Number(dom.selectVlmMaxDim.value) as VlmMaxDimension;
+    void saveVlmSettings(state.vlmSettings);
+  });
+
+  dom.textareaVlmCustom.addEventListener('change', () => {
+    state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
+    void saveVlmSettings(state.vlmSettings);
+  });
+
   dom.btnUpdateBadge.addEventListener('click', () => {
     switchTab('model');
     dom.updateCard.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -2001,8 +2671,16 @@ async function init(): Promise<void> {
     }
   }
 
-  state.settings = await loadSettings();
+  const [loadedSettings, loadedVlmSettings, loadedVlmSecrets] = await Promise.all([
+    loadSettings(),
+    loadVlmSettings(),
+    loadVlmSecrets(),
+  ]);
+  state.settings = loadedSettings;
+  state.vlmSettings = loadedVlmSettings;
+  state.vlmSecrets = loadedVlmSecrets;
   syncSettingsControls();
+  syncVlmSettingsUi();
   bindEvents();
   updateBackendBadge();
   dom.currentVersionPill.textContent = `v${getInstalledVersion()}`;

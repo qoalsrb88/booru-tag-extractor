@@ -311,6 +311,8 @@ export const UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 export const STORAGE_KEYS = {
   SETTINGS: 'booruTagExtractor.settings.v1',
+  VLM_SETTINGS: 'booruTagExtractor.vlmSettings.v1',
+  VLM_SECRETS: 'booruTagExtractor.vlmSecrets.v1',
   PENDING_ACTION: 'booruTagExtractor.pendingAction.v1',
   UPDATE_STATE: 'booruTagExtractor.updateState.v1',
 } as const;
