@@ -400,6 +400,20 @@ function syncPresetControlsUi(): void {
   dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
 }
 
+const PACK_FALLBACK_WARN_TEXT =
+  '분류 팩(data/tagpack.json.gz)이 없어 기본 폴백 모드로 동작합니다. 릴리스 패키지 또는 sync:tagorg를 확인해 주세요.';
+
+function syncPackFallbackBanner(): void {
+  const shouldWarn =
+    state.tagPackAvailable === false && state.settings.extractionPreset !== 'raw-all';
+  if (shouldWarn) {
+    if (dom.banner.classList.contains('is-hidden') || dom.banner.textContent === PACK_FALLBACK_WARN_TEXT) {
+      showBanner('warn', PACK_FALLBACK_WARN_TEXT);
+    }
+  } else if (dom.banner.textContent === PACK_FALLBACK_WARN_TEXT) {
+    showBanner(null);
+  }
+}
 function hasUnclassifiedActiveTags(tags: readonly TagItem[]): boolean {
   for (const t of tags) {
     const norm = normalizeTagName(t.name);
@@ -414,7 +428,10 @@ function hasUnclassifiedActiveTags(tags: readonly TagItem[]): boolean {
 async function ensureActiveTagsClassified(): Promise<void> {
   const tags = getActiveTagList();
   if (tags.length === 0) return;
-  if (state.tagPackAvailable === false) return;
+  if (state.tagPackAvailable === false) {
+    syncPackFallbackBanner();
+    return;
+  }
 
   const missing: { name: string; category: TagCategory }[] = [];
   const seen = new Set<string>();
@@ -446,16 +463,12 @@ async function ensureActiveTagsClassified(): Promise<void> {
       for (const key of Object.keys(res.classifications)) {
         state.classifications[key] = res.classifications[key];
       }
-    } else if (!res.packLoaded && state.settings.extractionPreset !== 'raw-all') {
-      showBanner(
-        'warn',
-        '분류 팩(data/tagpack.json.gz)이 없어 기본 폴백 모드로 동작합니다. 릴리스 패키지 또는 sync:tagorg를 확인해 주세요.',
-      );
     }
   } catch {
     // Service Worker 미응답 시 기존 상태 유지
   } finally {
     state.classifyingCount = Math.max(0, state.classifyingCount - 1);
+    syncPackFallbackBanner();
     if (genAtStart === state.targetGen || Object.keys(state.classifications).length > 0) {
       renderTagsAndFooter();
     }
@@ -649,6 +662,7 @@ function createTagChipElement(
 }
 
 function renderTagsAndFooter(): void {
+  syncPackFallbackBanner();
   const activeTags = getActiveTagList();
   const blacklistSet = buildBlacklistSet(state.settings.blacklist);
   const isSemanticPreset = state.settings.extractionPreset !== 'raw-all';

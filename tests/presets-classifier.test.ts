@@ -309,18 +309,19 @@ describe('TagOrganizer 시맨틱 프리셋 · 정렬 · 설정 마이그레이�
     await new Promise((r) => setTimeout(r, 0));
     expect(toasts[0]).toContain('2개 태그 복사됨 · 캐릭터 디자인 (#999)');
 
-    // DOM에 새 태그(standing)가 동적으로 추가된 직후 클릭해도 미분류 폴백으로 누출되지 않는다
+    // DOM에 새 디자인 태그(blue_eyes)가 동적으로 추가된 직후 클릭해도 재분류 후 정상 포함된다
     const newLi = doc.createElement('li');
-    newLi.setAttribute('data-tag-name', 'bag');
+    newLi.setAttribute('data-tag-name', 'blue_eyes');
     const newA = doc.createElement('a');
     newA.className = 'search-tag';
-    newA.textContent = 'bag';
+    newA.textContent = 'blue eyes';
     newLi.appendChild(newA);
     doc.querySelector('.general-tag-list')!.appendChild(newLi);
 
     btn.click();
     await new Promise((r) => setTimeout(r, 10));
-    expect(copied[1]).toBe('long hair, school uniform');
+    expect(classifyMock).toHaveBeenCalledTimes(2);
+    expect(copied[1]).toBe('long hair, blue eyes, school uniform');
     ctrl!.destroy();
   });
 

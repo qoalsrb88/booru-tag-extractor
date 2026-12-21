@@ -75,9 +75,12 @@ async function main() {
   const coreRaw = readFileSync(coreSrc, 'utf8').replace(/\r\n/g, '\n');
   const coreBuf = Buffer.from(coreRaw, 'utf8');
 
-  // 2) tagpack.json.gz 읽기 및 실제 core.js TagPack 생성자로 스키마·columns 완전 검증
+  // 2) tagpack.json.gz 읽기 및 배열 구조 + 실제 core.js TagPack 생성자로 스키마·columns 완전 검증
   const packGz = readFileSync(packSrc);
   const packJson = JSON.parse(gunzipSync(packGz).toString('utf8'));
+  if (!Array.isArray(packJson.tags) || packJson.tags.length === 0) {
+    throw new Error('tagpack.json.gz의 tags 필드가 유효한 비어 있지 않은 배열이 아닙니다.');
+  }
   const { TagPack } = await import(pathToFileURL(coreSrc).href);
   const verifiedPack = new TagPack(packJson);
   if (!verifiedPack || verifiedPack.size === 0) {

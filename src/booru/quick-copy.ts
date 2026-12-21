@@ -40,6 +40,10 @@ const ICON_ERROR_PATH =
 
 type ButtonState = 'idle' | 'busy' | 'done' | 'error';
 
+export type QuickCopyClassifyResult =
+  | TagClassificationMap
+  | { packLoaded: boolean; classifications: TagClassificationMap };
+
 export interface BooruQuickCopyOptions {
   doc?: Document;
   url?: string;
@@ -48,7 +52,7 @@ export interface BooruQuickCopyOptions {
   showToast?: (text: string) => void;
   loadSettingsFn?: () => Promise<FormatSettings>;
   /** TagOrganizer 시맨틱 분류 요청 함수 (기본: Service Worker CLASSIFY_TAGS 메시지) */
-  classifyTagsFn?: (tags: readonly TagItem[]) => Promise<TagClassificationMap>;
+  classifyTagsFn?: (tags: readonly TagItem[]) => Promise<QuickCopyClassifyResult>;
   /** 테스트에서 rAF 대기 없이 즉시 DOM 주입할 때 사용 */
   syncBatch?: boolean;
 }
@@ -63,21 +67,45 @@ const EMPTY_DISABLED_SET: ReadonlySet<string> = new Set<string>();
 
 async function defaultClassifyTagsViaSw(
   tags: readonly TagItem[],
-): Promise<TagClassificationMap> {
-  if (tags.length === 0) return {};
-  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return {};
-  try {
-    const res = (await chrome.runtime.sendMessage({
-      type: 'CLASSIFY_TAGS',
-      tags: tags.map((t) => ({ name: t.name, category: t.category })),
-    } satisfies RuntimeMessage)) as ClassifyTagsResponse | undefined;
-    if (res?.ok && res.packLoaded && res.classifications) {
-      return res.classifications;
-    }
-    return {};
-  } catch {
-    return {};
+): Promise<QuickCopyClassifyResult> {
+  if (tags.length === 0) return { packLoaded: true, classifications: {} };
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return { packLoaded: false, classifications: {} };
   }
+  const res = (await chrome.runtime.sendMessage({
+    type: 'CLASSIFY_TAGS',
+    tags: tags.map((t) => ({ name: t.name, category: t.category })),
+  } satisfies RuntimeMessage)) as ClassifyTagsResponse | undefined;
+  if (!res?.ok) {
+    throw new Error(res?.error || '태그 분류 응답을 받지 못했습니다.');
+  }
+  return {
+    packLoaded: Boolean(res.packLoaded),
+    classifications: res.classifications ?? {},
+  };
+}
+
+function normalizeClassifyResult(raw: QuickCopyClassifyResult): {
+  packLoaded: boolean;
+  classifications: TagClassificationMap;
+} {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    Object.prototype.hasOwnProperty.call(raw, 'packLoaded') &&
+    typeof (raw as { packLoaded?: unknown }).packLoaded === 'boolean'
+  ) {
+    const typed = raw as { packLoaded: boolean; classifications?: TagClassificationMap };
+    return {
+      packLoaded: typed.packLoaded,
+      classifications: typed.classifications ?? {},
+    };
+  }
+  const map = (raw ?? {}) as TagClassificationMap;
+  return {
+    packLoaded: Object.keys(map).length > 0,
+    classifications: map,
+  };
 }
 
 function createSvgIcon(doc: Document, pathData: string): SVGSVGElement {
@@ -404,15 +432,19 @@ export function initBooruQuickCopy(
     }
     if (missing.length === 0) return;
 
-    const mapped = await classifyTagsFn(missing);
+    const { packLoaded, classifications: mapped } = normalizeClassifyResult(
+      await classifyTagsFn(missing),
+    );
+    if (!packLoaded) {
+      packUnavailable = true;
+      return;
+    }
     const keys = Object.keys(mapped);
     if (keys.length > 0) {
       for (const k of keys) {
         tagClassifications[k] = mapped[k];
       }
       hasClassifications = true;
-    } else if (!hasClassifications) {
-      packUnavailable = true;
     }
   }
 
