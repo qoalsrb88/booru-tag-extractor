@@ -1,0 +1,24 @@
+{
+  "name": "booru-tag-extractor",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Booru 원본 태그 추출 및 브라우저 내장 ONNX WebGPU/WASM AI 태거 크롬 확장 프로그램 (MV3 포터블)",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/build.mjs",
+    "release:pack": "node scripts/package-release.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.21.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.315",
+    "happy-dom": "^17.4.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}

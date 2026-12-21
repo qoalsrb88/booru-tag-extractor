@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Booru Tag Extractor",
+  "version": "0.2.0",
+  "description": "Danbooru·Gelbooru 등 Booru 원본 태그 자동 추출 및 브라우저 내장 ONNX WebGPU/WASM 로컬 AI 이미지 태거",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Booru Tag Extractor 사이드 패널 열기",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "sidePanel",
+    "contextMenus",
+    "tabs",
+    "scripting",
+    "storage",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://danbooru.donmai.us/*",
+        "*://safebooru.donmai.us/*",
+        "*://gelbooru.com/*",
+        "*://safebooru.org/*",
+        "*://yande.re/*",
+        "*://konachan.com/*",
+        "*://konachan.net/*",
+        "*://rule34.xxx/*"
+      ],
+      "js": ["content/content-script.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

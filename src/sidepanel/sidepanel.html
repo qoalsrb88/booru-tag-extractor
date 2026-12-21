@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Booru Tag Extractor</title>
+    <link rel="stylesheet" href="./sidepanel.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- 상단 헤더 -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">#</span>
+          <div class="brand-text">
+            <h1>Booru Tag Extractor</h1>
+            <p id="status-subtitle" class="subtitle">현재 탭 확인 중...</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button
+            id="btn-update-badge"
+            type="button"
+            class="badge badge-update is-hidden"
+            title="새 버전 업데이트 안내 보기"
+          >
+            새 버전
+          </button>
+          <span id="backend-badge" class="badge badge-idle">모델 미로드</span>
+          <button
+            id="btn-refresh-tab"
+            type="button"
+            class="icon-btn"
+            title="현재 탭 다시 감지"
+            aria-label="현재 탭 다시 감지"
+          >
+            ↻
+          </button>
+        </div>
+      </header>
+
+      <!-- 상단 내비게이션 탭 -->
+      <nav class="nav-tabs" role="tablist">
+        <button
+          id="tab-btn-tags"
+          type="button"
+          class="nav-tab is-active"
+          role="tab"
+          aria-selected="true"
+          data-tab="tags"
+        >
+          태그 결과
+        </button>
+        <button
+          id="tab-btn-scan"
+          type="button"
+          class="nav-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="scan"
+        >
+          페이지 스캔
+        </button>
+        <button
+          id="tab-btn-model"
+          type="button"
+          class="nav-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="model"
+        >
+          모델 · 설정
+        </button>
+      </nav>
+
+      <!-- 알림 배너 (오류/경고/진행 상태) -->
+      <div id="banner" class="banner is-hidden" role="status" aria-live="polite"></div>
+
+      <!-- 1. 태그 결과 패널 -->
+      <main id="panel-tags" class="panel-view is-active">
+        <!-- 대상 이미지 요약 & 드롭존 -->
+        <section id="target-card" class="card target-card">
+          <div id="target-empty" class="dropzone">
+            <div class="dropzone-title">이미지를 드롭하거나 Ctrl+V로 붙여넣으세요</div>
+            <div class="dropzone-sub">
+              Booru 포스트에 들어가면 원본 태그가 자동 추출되며,<br />
+              어느 웹페이지에서든 이미지 우클릭 → <strong>이미지 태그 추출</strong>이 가능합니다.
+            </div>
+            <div class="dropzone-actions">
+              <button id="btn-empty-scan" type="button" class="btn btn-primary">
+                현재 페이지 이미지 스캔
+              </button>
+              <button id="btn-empty-upload" type="button" class="btn btn-ghost">
+                로컬 이미지 열기
+              </button>
+              <input id="input-local-image" type="file" accept="image/*" class="sr-only" />
+            </div>
+          </div>
+
+          <div id="target-loaded" class="target-loaded is-hidden">
+            <img id="target-thumb" class="target-thumb" alt="대상 이미지 미리보기" />
+            <div class="target-meta">
+              <div class="target-meta-top">
+                <span id="source-pill" class="pill pill-booru">Danbooru</span>
+                <span id="timing-meta" class="meta-muted"></span>
+              </div>
+              <div id="target-caption" class="target-caption"></div>
+              <div class="target-buttons">
+                <button id="btn-run-ai" type="button" class="btn btn-primary btn-sm">
+                  AI 태거로 추론
+                </button>
+                <button id="btn-open-local-img" type="button" class="btn btn-ghost btn-sm">
+                  이미지 변경
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Booru vs AI 비교 세그먼트 (둘 다 있을 때 표시) -->
+        <section id="compare-bar" class="compare-bar is-hidden">
+          <button type="button" class="seg-btn is-active" data-view="booru">
+            원본 <span id="count-booru">0</span>
+          </button>
+          <button type="button" class="seg-btn" data-view="ai">
+            AI <span id="count-ai">0</span>
+          </button>
+          <button type="button" class="seg-btn" data-view="compare">
+            비교 <span id="count-compare">0</span>
+          </button>
+          <button type="button" class="seg-btn" data-view="union">
+            합집합 <span id="count-union">0</span>
+          </button>
+        </section>
+
+        <!-- 실시간 임계값 슬라이더 (AI 결과 있을 때 표시) -->
+        <section id="threshold-card" class="card threshold-card is-hidden">
+          <div class="slider-row">
+            <label for="slider-general">General 임계값</label>
+            <input
+              id="slider-general"
+              type="range"
+              min="0.05"
+              max="0.95"
+              step="0.01"
+              value="0.35"
+            />
+            <span id="val-general" class="slider-val">0.35</span>
+          </div>
+          <div class="slider-row">
+            <label for="slider-character">Character 임계값</label>
+            <input
+              id="slider-character"
+              type="range"
+              min="0.05"
+              max="0.99"
+              step="0.01"
+              value="0.85"
+            />
+            <span id="val-character" class="slider-val">0.85</span>
+          </div>
+        </section>
+
+        <!-- 포맷 & 카테고리 필터 컨트롤 -->
+        <section id="controls-card" class="card controls-card">
+          <div class="category-filters" id="category-filters"></div>
+          <div class="format-row">
+            <label class="toggle-chip">
+              <input id="opt-comma" type="checkbox" checked />
+              <span>쉼표(, )</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="opt-underscore" type="checkbox" checked />
+              <span>_ → 공백</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="opt-escape" type="checkbox" checked />
+              <span>\( \) 이스케이프</span>
+            </label>
+            <button id="btn-reset-toggles" type="button" class="link-btn">선택 복원</button>
+          </div>
+        </section>
+
+        <!-- 복사 프롬프트 출력 & 퀵 복사 카드 (중앙 인체공학적 배치 + 높이 조절) -->
+        <section id="copy-box-card" class="card copy-box-card">
+          <div class="copy-box-head">
+            <div class="copy-box-title">
+              <span>복사 프롬프트</span>
+              <span id="copy-count" class="copy-count">0개 선택</span>
+            </div>
+            <button id="btn-copy" type="button" class="btn btn-primary btn-copy-main" disabled>
+              태그 복사
+            </button>
+          </div>
+          <textarea
+            id="copy-preview"
+            class="copy-preview"
+            readonly
+            spellcheck="false"
+            aria-label="클립보드에 복사될 최종 태그 텍스트"
+            placeholder="복사할 태그가 없습니다."
+          ></textarea>
+          <div
+            id="copy-resize-handle"
+            class="copy-resize-handle"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="프롬프트 창 높이 조절"
+            title="드래그하여 높이 조절 (더블클릭: 기본 높이)"
+          >
+            <span class="copy-resize-grip" aria-hidden="true"></span>
+          </div>
+        </section>
+
+        <!-- 태그 칩 목록 -->
+        <section id="tag-groups" class="tag-groups">
+          <div class="empty-tags-hint">추출된 태그가 여기에 카테고리별로 표시됩니다.</div>
+        </section>
+      </main>
+
+      <!-- 2. 페이지 스캔 패널 -->
+      <section id="panel-scan" class="panel-view">
+        <div class="scan-header">
+          <div>
+            <h2>현재 페이지 이미지</h2>
+            <p id="scan-subtitle" class="meta-muted">스캔 버튼을 눌러 페이지 내 이미지를 찾습니다.</p>
+          </div>
+          <button id="btn-do-scan" type="button" class="btn btn-primary btn-sm">다시 스캔</button>
+        </div>
+        <div id="scan-grid" class="scan-grid">
+          <div class="empty-tags-hint">스캔된 이미지가 없습니다.</div>
+        </div>
+      </section>
+
+      <!-- 3. 모델 · 설정 패널 -->
+      <section id="panel-model" class="panel-view">
+        <section class="card">
+          <div class="section-head">
+            <h2>1. 내장 프리셋 모델 (WD14 v3)</h2>
+            <span id="loaded-model-pill" class="pill pill-muted">미로드</span>
+          </div>
+          <p class="help-text">
+            <strong>dist/models/</strong> 동봉 파일을 우선 감지하며, 없으면 공식 Hugging Face에서 1회 받아
+            브라우저(OPFS)에 영구 캐시합니다.
+          </p>
+
+          <div class="field">
+            <label for="select-preset">모델 선택</label>
+            <select id="select-preset"></select>
+          </div>
+
+          <div id="preset-status-line" class="preset-status">상태 확인 중...</div>
+
+          <div id="download-progress-wrap" class="progress-wrap is-hidden">
+            <div class="progress-track">
+              <div id="download-progress-bar" class="progress-bar"></div>
+            </div>
+            <div class="progress-meta">
+              <span id="download-progress-text">준비 중...</span>
+              <button id="btn-cancel-download" type="button" class="link-btn danger-text">
+                취소
+              </button>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-load-preset" type="button" class="btn btn-primary">
+              모델 불러오기 / 다운로드
+            </button>
+            <button id="btn-delete-cache" type="button" class="btn btn-ghost">
+              캐시 삭제
+            </button>
+          </div>
+
+          <div class="field field-inline">
+            <label for="select-backend">추론 가속</label>
+            <select id="select-backend">
+              <option value="auto">자동 (WebGPU 우선 → WASM 폴백)</option>
+              <option value="webgpu">WebGPU 우선</option>
+              <option value="wasm">WASM (CPU) 강제</option>
+            </select>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>2. 로컬 커스텀 모델 직접 로드</h2>
+          <p class="help-text">
+            오프라인 PC나 FP16 변환본·커스텀 ONNX 태거를 파일 선택으로 즉시 로드합니다.
+          </p>
+          <div class="field">
+            <label for="input-local-onnx">ONNX 모델 파일 (.onnx)</label>
+            <input id="input-local-onnx" type="file" accept=".onnx" />
+          </div>
+          <div class="field">
+            <label for="input-local-csv">태그 목록 파일 (selected_tags.csv)</label>
+            <input id="input-local-csv" type="file" accept=".csv" />
+          </div>
+          <div class="field field-inline">
+            <label for="select-custom-preprocess">전처리 프로필</label>
+            <select id="select-custom-preprocess">
+              <option value="wd14-bgr-448">WD14 (448×448 흰색 패딩 · BGR 0~255)</option>
+              <option value="imagenet-rgb-448">ImageNet RGB (448×448 정규화)</option>
+              <option value="imagenet-rgb-512">ImageNet RGB (512×512 정규화)</option>
+            </select>
+          </div>
+          <button id="btn-load-local" type="button" class="btn btn-ghost">
+            로컬 모델 메모리에 로드
+          </button>
+        </section>
+
+        <section class="card">
+          <h2>3. 블랙리스트 태그 (복사 자동 제외)</h2>
+          <p class="help-text">
+            쉼표 또는 줄바꿈으로 구분하세요. 태그 칩의 × 버튼을 눌러서도 즉시 추가할 수 있습니다.
+          </p>
+          <textarea
+            id="textarea-blacklist"
+            rows="4"
+            placeholder="예: watermark, signature, lowres, jpeg_artifacts"
+          ></textarea>
+          <div class="btn-row">
+            <button id="btn-save-blacklist" type="button" class="btn btn-primary btn-sm">
+              블랙리스트 저장
+            </button>
+            <span id="blacklist-count" class="meta-muted">0개 등록됨</span>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>4. Booru 페이지 내 퀵 복사 버튼</h2>
+          <p class="help-text">
+            Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
+            아래에 원클릭 태그 복사 버튼을 표시합니다. (현재 카테고리·포맷·블랙리스트 설정 자동 반영)
+          </p>
+          <label class="toggle-chip">
+            <input id="opt-page-quick-copy" type="checkbox" checked />
+            <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
+          </label>
+        </section>
+
+        <section id="update-card" class="card">
+          <div class="section-head">
+            <h2>5. 버전 · 업데이트</h2>
+            <span id="current-version-pill" class="pill pill-muted">v0.2.0</span>
+          </div>
+          <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>
+          <p id="update-notes-line" class="help-text is-hidden"></p>
+          <p class="help-text">
+            새 버전이 나오면 확장 폴더의 <strong>업데이트.bat</strong>을 더블클릭한 뒤
+            <code>chrome://extensions</code>에서 <strong>새로고침(↻)</strong>을 눌러 주세요.
+            (<code>models/</code> 폴더의 AI 모델은 그대로 유지됩니다.)
+          </p>
+          <div class="btn-row">
+            <button id="btn-check-update" type="button" class="btn btn-primary btn-sm">
+              업데이트 확인
+            </button>
+            <button id="btn-open-release" type="button" class="btn btn-ghost btn-sm">
+              릴리스 페이지 열기
+            </button>
+          </div>
+        </section>
+      </section>
+
+      <!-- 복사/상태 토스트 -->
+      <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

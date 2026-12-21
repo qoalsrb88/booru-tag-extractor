@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '../src/shared/constants';
+import {
+  buildCopyText,
+  compareBooruAndAiTags,
+  formatSingleTag,
+  parseBlacklistInput,
+  selectDisplayTags,
+} from '../src/shared/tag-format';
+import type { FormatSettings, TagItem } from '../src/shared/types';
+
+describe('태그 포맷팅·필터링·비교 로직', () => {
+  it('밑줄→공백 변환 시 카오모지를 보호하고 괄호를 중복 없이 이스케이프한다', () => {
+    expect(
+      formatSingleTag('alice_(blue_archive)', {
+        replaceUnderscores: true,
+        escapeParens: true,
+      }),
+    ).toBe('alice \\(blue archive\\)');
+
+    expect(
+      formatSingleTag('^_^', {
+        replaceUnderscores: true,
+        escapeParens: true,
+      }),
+    ).toBe('^_^');
+
+    expect(
+      formatSingleTag('o_o', {
+        replaceUnderscores: true,
+        escapeParens: false,
+      }),
+    ).toBe('o_o');
+
+    // 이미 이스케이프된 괄호는 중복 처리하지 않음
+    expect(
+      formatSingleTag('tag_\\(escaped\\)', {
+        replaceUnderscores: true,
+        escapeParens: true,
+      }),
+    ).toBe('tag \\(escaped\\)');
+  });
+
+  it('AI 태그의 General/Character 임계값과 Rating 최고 확률 1개 선택을 적용한다', () => {
+    const aiTags: TagItem[] = [
+      { name: 'general', category: 'rating', confidence: 0.92, source: 'ai' },
+      { name: 'sensitive', category: 'rating', confidence: 0.08, source: 'ai' },
+      { name: 'hatsune_miku', category: 'character', confidence: 0.9, source: 'ai' },
+      { name: 'weak_char', category: 'character', confidence: 0.6, source: 'ai' },
+      { name: '1girl', category: 'general', confidence: 0.98, source: 'ai' },
+      { name: 'weak_gen', category: 'general', confidence: 0.2, source: 'ai' },
+    ];
+
+    const selected = selectDisplayTags(aiTags, {
+      generalThreshold: 0.35,
+      characterThreshold: 0.85,
+    });
+    expect(selected.map((t) => t.name)).toEqual(['hatsune_miku', '1girl', 'general']);
+  });
+
+  it('카테고리 필터·블랙리스트·개별 해제를 반영해 복사 텍스트를 생성한다', () => {
+    const settings: FormatSettings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      blacklist: ['watermark', 'long hair'],
+      enabledCategories: {
+        artist: true,
+        copyright: false,
+        character: true,
+        general: true,
+        meta: false,
+        rating: false,
+      },
+    };
+
+    const tags: TagItem[] = [
+      { name: 'artist_a', category: 'artist' },
+      { name: 'some_series', category: 'copyright' },
+      { name: 'alice_(blue_archive)', category: 'character' },
+      { name: '1girl', category: 'general' },
+      { name: 'long_hair', category: 'general' },
+      { name: 'watermark', category: 'general' },
+      { name: 'smile', category: 'general' },
+      { name: 'highres', category: 'meta' },
+    ];
+
+    const disabled = new Set(['smile']);
+    expect(buildCopyText(tags, settings, disabled)).toBe(
+      'artist a, alice \\(blue archive\\), 1girl',
+    );
+  });
+
+  it('Booru 원본과 AI 태그 비교(일치/원본전용/AI전용/합집합)를 정확히 산출한다', () => {
+    const booru: TagItem[] = [
+      { name: '1girl', category: 'general', source: 'booru' },
+      { name: 'solo', category: 'general', source: 'booru' },
+    ];
+    const ai: TagItem[] = [
+      { name: '1girl', category: 'general', confidence: 0.99, source: 'ai' },
+      { name: 'smile', category: 'general', confidence: 0.72, source: 'ai' },
+    ];
+
+    const cmp = compareBooruAndAiTags(booru, ai);
+    expect(cmp.both.map((t) => t.name)).toEqual(['1girl']);
+    expect(cmp.both[0].confidence).toBe(0.99);
+    expect(cmp.booruOnly.map((t) => t.name)).toEqual(['solo']);
+    expect(cmp.aiOnly.map((t) => t.name)).toEqual(['smile']);
+    expect(cmp.union.map((t) => t.name)).toEqual(['1girl', 'smile', 'solo']);
+  });
+
+  it('블랙리스트 입력 문자열을 정규화·중복 제거해 파싱한다', () => {
+    expect(parseBlacklistInput('watermark, Low Res\nsignature, watermark')).toEqual([
+      'watermark',
+      'low_res',
+      'signature',
+    ]);
+  });
+});

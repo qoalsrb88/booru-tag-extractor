@@ -1,0 +1,30 @@
+# 의존성 · 빌드 · 릴리스 산출물
+node_modules/
+dist/
+release/
+*.onnx
+public/models/**/*.csv
+public/models/**/*.onnx
+
+# 로컬 작업·에이전트 임시 폴더
+/.local/
+/.orchestra/
+/.sync/
+.claude/settings.local.json
+
+# OS / 에디터
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vs/
+.vsconfig
+.idea/
+.vscode/
+
+# 비밀값
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
