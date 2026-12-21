@@ -187,15 +187,24 @@ async function ensureOffscreenDocument(): Promise<void> {
   await creatingOffscreenPromise;
 }
 
-async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
+async function sendToOffscreen<T>(
+  message: RuntimeMessage,
+  isStale?: () => boolean,
+): Promise<T> {
   const delays = [0, 60, 140];
   let lastErr: unknown = null;
   for (const delay of delays) {
     if (delay > 0) {
       await new Promise((r) => setTimeout(r, delay));
     }
+    if (isStale?.()) {
+      throw new Error('STALE_REQUEST');
+    }
     // 직전 유휴 종료(window.close)와 겹친 경우 재시도 시 문서를 다시 생성한다.
     await ensureOffscreenDocument();
+    if (isStale?.()) {
+      throw new Error('STALE_REQUEST');
+    }
     try {
       const res = (await chrome.runtime.sendMessage(message)) as T | undefined;
       if (res !== undefined) return res;
@@ -234,23 +243,18 @@ async function fetchImageWithTabFallback(
 
   const tab = targetTab?.id ? targetTab : await getActiveTab();
   if (tab?.id && !isRestrictedUrl(tab.url)) {
-    const ready = await ensureContentScript(tab.id, frameId);
+    const targetFrameId = frameId ?? 0;
+    const ready = await ensureContentScript(tab.id, targetFrameId);
     if (ready) {
       try {
-        const msgOpts = frameId !== undefined ? { frameId } : undefined;
-        const fallback = (await (msgOpts
-          ? chrome.tabs.sendMessage(
-              tab.id,
-              {
-                type: 'CAPTURE_IMG_AS_DATA_URL',
-                imageUrl,
-              } satisfies RuntimeMessage,
-              msgOpts,
-            )
-          : chrome.tabs.sendMessage(tab.id, {
-              type: 'CAPTURE_IMG_AS_DATA_URL',
-              imageUrl,
-            } satisfies RuntimeMessage))) as FetchImageResponse | undefined;
+        const fallback = (await chrome.tabs.sendMessage(
+          tab.id,
+          {
+            type: 'CAPTURE_IMG_AS_DATA_URL',
+            imageUrl,
+          } satisfies RuntimeMessage,
+          { frameId: targetFrameId },
+        )) as FetchImageResponse | undefined;
         if (fallback?.ok && fallback.dataUrl) {
           return fallback;
         }
@@ -286,12 +290,14 @@ async function handleContextQuickCopyClick(
         isStale,
         tryExtractBooruPost: async () => {
           if (tabId === undefined || !tab.url || !isBooruPostUrl(tab.url)) return null;
-          const ready = await ensureContentScript(tabId);
+          const ready = await ensureContentScript(tabId, 0);
           if (!ready) return null;
           try {
-            return (await chrome.tabs.sendMessage(tabId, {
-              type: 'EXTRACT_BOORU',
-            } satisfies RuntimeMessage)) as BooruExtractResult | null;
+            return (await chrome.tabs.sendMessage(
+              tabId,
+              { type: 'EXTRACT_BOORU' } satisfies RuntimeMessage,
+              { frameId: 0 },
+            )) as BooruExtractResult | null;
           } catch {
             return null;
           }
@@ -314,24 +320,30 @@ async function handleContextQuickCopyClick(
           }
         },
         inferViaOffscreen: async (dataUrl, settings) =>
-          sendToOffscreen<QuickInferResponse>({
-            type: 'OFFSCREEN_INFER_IMAGE',
-            target: 'offscreen',
-            dataUrl,
-            presetId: settings.selectedPresetId,
-            preferredBackend: settings.preferredBackend,
-          }),
+          sendToOffscreen<QuickInferResponse>(
+            {
+              type: 'OFFSCREEN_INFER_IMAGE',
+              target: 'offscreen',
+              dataUrl,
+              presetId: settings.selectedPresetId,
+              preferredBackend: settings.preferredBackend,
+            },
+            isStale,
+          ),
         classifyTags: async (tags) => {
           const pack = await loadBundledTagPack();
           if (!pack) return { packLoaded: false, classifications: {} };
           return { packLoaded: true, classifications: classifyTagsWithPack(tags, pack) };
         },
         copyText: async (text) =>
-          sendToOffscreen<OffscreenCopyResponse>({
-            type: 'OFFSCREEN_COPY_TEXT',
-            target: 'offscreen',
-            text,
-          }),
+          sendToOffscreen<OffscreenCopyResponse>(
+            {
+              type: 'OFFSCREEN_COPY_TEXT',
+              target: 'offscreen',
+              text,
+            },
+            isStale,
+          ),
         onProgress: async (text) => {
           if (isStale()) return;
           await flashBadge('…', '#2563eb');
@@ -363,18 +375,18 @@ async function flashBadge(text: string, color: string): Promise<void> {
   }
 }
 
-async function ensureContentScript(tabId: number, frameId?: number): Promise<boolean> {
+async function ensureContentScript(tabId: number, frameId = 0): Promise<boolean> {
   try {
-    const pong = (await (frameId !== undefined
-      ? chrome.tabs.sendMessage(tabId, { type: 'PING' }, { frameId })
-      : chrome.tabs.sendMessage(tabId, { type: 'PING' }))) as { ok?: boolean } | undefined;
+    const pong = (await chrome.tabs.sendMessage(tabId, { type: 'PING' }, { frameId })) as
+      | { ok?: boolean }
+      | undefined;
     if (pong?.ok) return true;
   } catch {
     // 아직 주입되지 않은 탭/프레임이므로 아래에서 동적 주입 시도
   }
   try {
     await chrome.scripting.executeScript({
-      target: frameId !== undefined ? { tabId, frameIds: [frameId] } : { tabId },
+      target: { tabId, frameIds: [frameId] },
       files: ['content/content-script.js'],
     });
     return true;
@@ -384,13 +396,17 @@ async function ensureContentScript(tabId: number, frameId?: number): Promise<boo
 }
 
 async function notifyToast(tabId: number, text: string): Promise<void> {
-  const ready = await ensureContentScript(tabId);
+  const ready = await ensureContentScript(tabId, 0);
   if (!ready) return;
   try {
-    await chrome.tabs.sendMessage(tabId, {
-      type: 'SHOW_TOAST',
-      text,
-    } satisfies RuntimeMessage);
+    await chrome.tabs.sendMessage(
+      tabId,
+      {
+        type: 'SHOW_TOAST',
+        text,
+      } satisfies RuntimeMessage,
+      { frameId: 0 },
+    );
   } catch {
     // 토스트 전송 불가 페이지(chrome:// 등) 무시
   }
@@ -599,10 +615,14 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             sendResponse({ ok: false, error: '캔버스 캡처 스크립트를 주입할 수 없습니다.' });
             return;
           }
-          const cap = (await chrome.tabs.sendMessage(tab.id, {
-            type: 'CAPTURE_CANVAS_AS_DATA_URL',
-            canvasToken: message.canvasToken,
-          } satisfies RuntimeMessage)) as FetchImageResponse | undefined;
+          const cap = (await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'CAPTURE_CANVAS_AS_DATA_URL',
+              canvasToken: message.canvasToken,
+            } satisfies RuntimeMessage,
+            { frameId: 0 },
+          )) as FetchImageResponse | undefined;
           sendResponse(cap ?? { ok: false, error: '캔버스 캡처 응답이 없습니다.' });
           return;
         }
@@ -635,9 +655,13 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             } satisfies InspectTabResponse);
             return;
           }
-          const booru = (await chrome.tabs.sendMessage(tab.id, {
-            type: 'EXTRACT_BOORU',
-          } satisfies RuntimeMessage)) as BooruExtractResult | null;
+          const booru = (await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'EXTRACT_BOORU',
+            } satisfies RuntimeMessage,
+            { frameId: 0 },
+          )) as BooruExtractResult | null;
           sendResponse({
             ok: true,
             tabId: tab.id,
@@ -681,9 +705,13 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             } satisfies ScanImagesResponse);
             return;
           }
-          const images = (await chrome.tabs.sendMessage(tab.id, {
-            type: 'SCAN_PAGE_IMAGES',
-          } satisfies RuntimeMessage)) as ScannedImage[] | undefined;
+          const images = (await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'SCAN_PAGE_IMAGES',
+            } satisfies RuntimeMessage,
+            { frameId: 0 },
+          )) as ScannedImage[] | undefined;
           sendResponse({
             ok: true,
             tabId: tab.id,

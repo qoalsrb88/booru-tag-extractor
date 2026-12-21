@@ -153,13 +153,22 @@ async function handleOffscreenInfer(
         backend: result.backend,
       };
     } catch (err) {
-      // 워커 크래시·WebGPU device lost 후 "로드됨" 고착을 막기 위해 세션 상태를 초기화한다.
-      loadedModel = null;
-      loadedPreferredBackend = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      // 이미지 입력/디코딩 오류가 아닌 워커 크래시·세션 소실·GPU 오류일 때만 세션을 초기화한다.
+      const isInputDecodeError = /image|bitmap|decode|canvas|dataurl|이미지를/i.test(msg);
+      if (!isInputDecodeError) {
+        loadedModel = null;
+        loadedPreferredBackend = null;
+        try {
+          await workerClient.unloadModel();
+        } catch {
+          workerClient.terminate();
+        }
+      }
       return {
         ok: false,
         code: 'INFER_FAILED',
-        error: err instanceof Error ? err.message : String(err),
+        error: msg,
       };
     }
   });

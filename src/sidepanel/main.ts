@@ -1829,9 +1829,11 @@ function bindEvents(): void {
               await state.activeModelLoadPromise;
             }
             const model = state.loadedModel;
+            const isCustomLocalFile =
+              Boolean(model) && model!.source === 'local' && model!.id.startsWith('local:');
             const matchesModel =
               Boolean(model) &&
-              (model!.source === 'local' || model!.id === message.presetId) &&
+              (isCustomLocalFile || model!.id === message.presetId) &&
               state.loadedPreferredBackend === message.preferredBackend;
             if (!matchesModel) {
               sendResponse({
