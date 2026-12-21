@@ -1,6 +1,6 @@
 {
   "name": "booru-tag-extractor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Booru 원본 태그 추출 및 브라우저 내장 ONNX WebGPU/WASM AI 태거 크롬 확장 프로그램 (MV3 포터블)",
