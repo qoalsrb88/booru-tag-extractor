@@ -87,7 +87,13 @@ function assertManifestEntrypoints(baseDir, manifestObj) {
   if (csJs.length === 0) {
     throw new Error('manifest.json에 content_scripts JS 진입점 선언이 누락되었습니다.');
   }
-  const paths = [manifestObj.background.service_worker, manifestObj.side_panel.default_path, ...csJs];
+  const paths = [
+    manifestObj.background.service_worker,
+    manifestObj.side_panel.default_path,
+    'offscreen/offscreen.html',
+    'offscreen/offscreen.js',
+    ...csJs,
+  ];
   for (const iconPath of Object.values(manifestObj.icons ?? {})) {
     if (typeof iconPath === 'string') paths.push(iconPath);
   }

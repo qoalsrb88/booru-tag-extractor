@@ -1,18 +1,37 @@
-import { detectBooruSite } from '../booru/parsers';
+import { detectBooruSite, isBooruPostUrl } from '../booru/parsers';
+import { STORAGE_KEYS } from '../shared/constants';
 import type {
   ActiveTabInfoResponse,
   ClassifyTagsResponse,
   FetchImageResponse,
   InspectTabResponse,
+  OffscreenCopyResponse,
+  QuickInferResponse,
   RuntimeMessage,
   ScanImagesResponse,
 } from '../shared/messages';
-import { consumePendingAction, setPendingAction } from '../shared/storage';
+import {
+  buildContextMenuQuickCopyTitle,
+  executeContextQuickCopy,
+} from '../shared/quick-copy-runner';
+import {
+  consumePendingAction,
+  loadSettings,
+  mergeSettings,
+  setPendingAction,
+} from '../shared/storage';
 import { classifyTagsWithPack, loadBundledTagPack } from '../shared/tagorg-engine';
-import type { BooruExtractResult, PendingAction, ScannedImage } from '../shared/types';
+import type {
+  BooruExtractResult,
+  FormatSettings,
+  PendingAction,
+  ScannedImage,
+} from '../shared/types';
 
+const MENU_QUICK_COPY_IMAGE = 'booru-tagger-quick-copy-image';
 const MENU_TAG_IMAGE = 'booru-tagger-extract-image';
 const MENU_SCAN_PAGE = 'booru-tagger-scan-page';
+const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
 
 const REFERER_RULE_SPECS = [
   { id: 101, domains: ['pximg.net'], referer: 'https://www.pixiv.net/' },
@@ -65,19 +84,51 @@ async function registerExtensionRefererRules(): Promise<void> {
   }
 }
 
+let menuUpdateChain: Promise<void> = Promise.resolve();
+let creatingOffscreenPromise: Promise<void> | null = null;
+
 function registerContextMenus(): void {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_TAG_IMAGE,
-      title: '이미지 태그 추출 (Booru Tag Extractor)',
-      contexts: ['image'],
+  menuUpdateChain = menuUpdateChain
+    .then(async () => {
+      const settings = await loadSettings().catch(() => mergeSettings(undefined));
+      const quickCopyTitle = buildContextMenuQuickCopyTitle(settings);
+      await new Promise<void>((resolve) => {
+        chrome.contextMenus.removeAll(() => {
+          chrome.contextMenus.create({
+            id: MENU_QUICK_COPY_IMAGE,
+            title: quickCopyTitle,
+            contexts: ['image'],
+          });
+          chrome.contextMenus.create({
+            id: MENU_TAG_IMAGE,
+            title: '사이드 패널에서 상세 추출',
+            contexts: ['image'],
+          });
+          chrome.contextMenus.create({
+            id: MENU_SCAN_PAGE,
+            title: '이 페이지 이미지 스캔',
+            contexts: ['page'],
+          });
+          resolve();
+        });
+      });
+    })
+    .catch(() => {
+      // 메뉴 등록 오류 무시
     });
-    chrome.contextMenus.create({
-      id: MENU_SCAN_PAGE,
-      title: '이 페이지 이미지 스캔 (Booru Tag Extractor)',
-      contexts: ['page'],
-    });
-  });
+}
+
+function updateQuickCopyMenuTitle(settings: FormatSettings): void {
+  const title = buildContextMenuQuickCopyTitle(settings);
+  menuUpdateChain = menuUpdateChain
+    .then(async () => {
+      try {
+        await chrome.contextMenus.update(MENU_QUICK_COPY_IMAGE, { title });
+      } catch {
+        registerContextMenus();
+      }
+    })
+    .catch(() => {});
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -89,6 +140,192 @@ chrome.runtime.onStartup.addListener(() => {
   registerContextMenus();
   void registerExtensionRefererRules();
 });
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local') return;
+  const change = changes[STORAGE_KEYS.SETTINGS];
+  if (!change) return;
+  const next = mergeSettings(change.newValue as Partial<FormatSettings> | undefined);
+  updateQuickCopyMenuTitle(next);
+});
+
+async function hasOffscreenDocument(): Promise<boolean> {
+  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
+  if (typeof chrome.runtime.getContexts === 'function') {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+      documentUrls: [offscreenUrl],
+    });
+    return contexts.length > 0;
+  }
+  return false;
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await hasOffscreenDocument()) return;
+  if (creatingOffscreenPromise) {
+    await creatingOffscreenPromise;
+    return;
+  }
+  creatingOffscreenPromise = (async () => {
+    try {
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_DOCUMENT_PATH,
+        reasons: [chrome.offscreen.Reason.WORKERS, chrome.offscreen.Reason.CLIPBOARD],
+        justification: '로컬 ONNX AI 이미지 태거 백그라운드 추론 및 결과 클립보드 복사',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/single offscreen document/i.test(msg)) {
+        throw err;
+      }
+    } finally {
+      creatingOffscreenPromise = null;
+    }
+  })();
+  await creatingOffscreenPromise;
+}
+
+async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
+  await ensureOffscreenDocument();
+  const delays = [0, 60, 140];
+  let lastErr: unknown = null;
+  for (const delay of delays) {
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    }
+    try {
+      const res = (await chrome.runtime.sendMessage(message)) as T | undefined;
+      if (res !== undefined) return res;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/receiving end does not exist|message port closed/i.test(msg)) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Offscreen 문서가 응답하지 않았습니다.');
+}
+
+async function hasOpenSidePanel(): Promise<boolean> {
+  if (typeof chrome.runtime.getContexts !== 'function') return false;
+  try {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: [chrome.runtime.ContextType.SIDE_PANEL],
+    });
+    return contexts.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchImageWithTabFallback(
+  imageUrl: string,
+  targetTab?: { id?: number; url?: string } | null,
+): Promise<FetchImageResponse> {
+  const direct = await fetchImageAsDataUrl(imageUrl);
+  if (direct.ok) return direct;
+
+  const tab = targetTab?.id ? targetTab : await getActiveTab();
+  if (tab?.id && !isRestrictedUrl(tab.url)) {
+    const ready = await ensureContentScript(tab.id);
+    if (ready) {
+      try {
+        const fallback = (await chrome.tabs.sendMessage(tab.id, {
+          type: 'CAPTURE_IMG_AS_DATA_URL',
+          imageUrl,
+        } satisfies RuntimeMessage)) as FetchImageResponse | undefined;
+        if (fallback?.ok && fallback.dataUrl) {
+          return fallback;
+        }
+      } catch {
+        // 폴백 실패 시 원래 오류 반환
+      }
+    }
+  }
+  return direct;
+}
+
+async function handleContextQuickCopyClick(
+  imageUrl: string,
+  pageUrl: string | undefined,
+  tab: chrome.tabs.Tab,
+): Promise<void> {
+  const tabId = tab.id;
+  const showPageToast = async (text: string): Promise<void> => {
+    if (tabId !== undefined && !isRestrictedUrl(tab.url)) {
+      await notifyToast(tabId, text);
+    }
+  };
+
+  try {
+    const outcome = await executeContextQuickCopy(
+      { imageUrl, pageUrl },
+      {
+        loadSettings,
+        tryExtractBooruPost: async () => {
+          if (tabId === undefined || !tab.url || !isBooruPostUrl(tab.url)) return null;
+          const ready = await ensureContentScript(tabId);
+          if (!ready) return null;
+          try {
+            return (await chrome.tabs.sendMessage(tabId, {
+              type: 'EXTRACT_BOORU',
+            } satisfies RuntimeMessage)) as BooruExtractResult | null;
+          } catch {
+            return null;
+          }
+        },
+        fetchImageDataUrl: (url) => fetchImageWithTabFallback(url, tab),
+        inferViaSidePanel: async (dataUrl, settings) => {
+          if (!(await hasOpenSidePanel())) return null;
+          try {
+            const res = (await chrome.runtime.sendMessage({
+              type: 'PANEL_QUICK_INFER',
+              target: 'sidepanel',
+              dataUrl,
+              presetId: settings.selectedPresetId,
+              preferredBackend: settings.preferredBackend,
+            } satisfies RuntimeMessage)) as QuickInferResponse | undefined;
+            return res?.ok ? res : null;
+          } catch {
+            return null;
+          }
+        },
+        inferViaOffscreen: async (dataUrl, settings) =>
+          sendToOffscreen<QuickInferResponse>({
+            type: 'OFFSCREEN_INFER_IMAGE',
+            target: 'offscreen',
+            dataUrl,
+            presetId: settings.selectedPresetId,
+            preferredBackend: settings.preferredBackend,
+          }),
+        classifyTags: async (tags) => {
+          const pack = await loadBundledTagPack();
+          if (!pack) return { packLoaded: false, classifications: {} };
+          return { packLoaded: true, classifications: classifyTagsWithPack(tags, pack) };
+        },
+        copyText: async (text) =>
+          sendToOffscreen<OffscreenCopyResponse>({
+            type: 'OFFSCREEN_COPY_TEXT',
+            target: 'offscreen',
+            text,
+          }),
+        onProgress: async (text) => {
+          await flashBadge('…', '#2563eb');
+          await showPageToast(text);
+        },
+      },
+    );
+
+    await flashBadge(outcome.badgeText, outcome.badgeColor);
+    await showPageToast(outcome.toastText);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await flashBadge('ERR', '#dc2626');
+    await showPageToast(`태그 바로 복사 실패: ${msg}`);
+  }
+}
 
 async function flashBadge(text: string, color: string): Promise<void> {
   try {
@@ -138,6 +375,13 @@ async function notifyToast(tabId: number, text: string): Promise<void> {
 // 우클릭 컨텍스트 메뉴 핸들러
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab?.id || tab.windowId === undefined) return;
+
+  // 1) '태그 바로 복사 (현재 프리셋명)' — 사이드 패널을 열지 않고 백그라운드 추론·복사
+  if (info.menuItemId === MENU_QUICK_COPY_IMAGE && info.srcUrl) {
+    void handleContextQuickCopyClick(info.srcUrl, info.pageUrl ?? tab.url, tab);
+    return;
+  }
+
   const isImageAction = info.menuItemId === MENU_TAG_IMAGE && Boolean(info.srcUrl);
   const isScanAction = info.menuItemId === MENU_SCAN_PAGE;
   if (!isImageAction && !isScanAction) return;
@@ -285,6 +529,14 @@ function isRestrictedUrl(url: string | undefined): boolean {
 }
 
 chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+  // Offscreen / Side Panel 전용 메시지는 Service Worker가 가로채지 않도록 즉시 무시한다.
+  if (
+    'target' in message &&
+    (message.target === 'offscreen' || message.target === 'sidepanel')
+  ) {
+    return false;
+  }
+
   (async () => {
     try {
       switch (message.type) {
@@ -304,30 +556,8 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
         }
 
         case 'FETCH_IMAGE_DATA_URL': {
-          const direct = await fetchImageAsDataUrl(message.imageUrl);
-          if (direct.ok) {
-            sendResponse(direct);
-            return;
-          }
-          const tab = await getActiveTab();
-          if (tab?.id && !isRestrictedUrl(tab.url)) {
-            const ready = await ensureContentScript(tab.id);
-            if (ready) {
-              try {
-                const fallback = (await chrome.tabs.sendMessage(tab.id, {
-                  type: 'CAPTURE_IMG_AS_DATA_URL',
-                  imageUrl: message.imageUrl,
-                } satisfies RuntimeMessage)) as FetchImageResponse | undefined;
-                if (fallback?.ok && fallback.dataUrl) {
-                  sendResponse(fallback);
-                  return;
-                }
-              } catch {
-                // 폴백 실패 시 원래 오류 반환
-              }
-            }
-          }
-          sendResponse(direct);
+          const res = await fetchImageWithTabFallback(message.imageUrl);
+          sendResponse(res);
           return;
         }
 

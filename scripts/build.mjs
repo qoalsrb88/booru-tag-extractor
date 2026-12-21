@@ -56,6 +56,7 @@ await build({
     rollupOptions: {
       input: {
         sidepanel: resolve(ROOT, 'src/sidepanel/sidepanel.html'),
+        offscreen: resolve(ROOT, 'src/offscreen/offscreen.html'),
         'background/service-worker': resolve(ROOT, 'src/background/service-worker.ts'),
         'ai/inference.worker': resolve(ROOT, 'src/ai/inference.worker.ts'),
       },
@@ -63,6 +64,7 @@ await build({
         format: 'es',
         entryFileNames: (chunkInfo) => {
           if (chunkInfo.name === 'sidepanel') return 'sidepanel/main.js';
+          if (chunkInfo.name === 'offscreen') return 'offscreen/offscreen.js';
           return '[name].js';
         },
         chunkFileNames: 'chunks/[name]-[hash].js',
@@ -72,17 +74,23 @@ await build({
   },
 });
 
-// Vite HTML 출력 경로 정리 (dist/src/sidepanel/sidepanel.html -> dist/sidepanel/sidepanel.html)
-const nestedHtml = resolve(DIST, 'src/sidepanel/sidepanel.html');
-const targetSidepanelDir = resolve(DIST, 'sidepanel');
-if (existsSync(nestedHtml)) {
-  mkdirSync(targetSidepanelDir, { recursive: true });
+// Vite HTML 출력 경로 정리 (dist/src/<dir>/<file>.html -> dist/<dir>/<file>.html)
+function relocateHtml(srcRel, dstRel, entryDir) {
+  const nestedHtml = resolve(DIST, srcRel);
+  if (!existsSync(nestedHtml)) return;
+  const targetFile = resolve(DIST, dstRel);
+  mkdirSync(dirname(targetFile), { recursive: true });
   let html = readFileSync(nestedHtml, 'utf8');
   html = html
-    .replaceAll('../../sidepanel/', './')
+    .replaceAll(`../../${entryDir}/`, './')
     .replaceAll('../../assets/', '../assets/')
     .replaceAll('../../chunks/', '../chunks/');
-  writeFileSync(resolve(targetSidepanelDir, 'sidepanel.html'), html, 'utf8');
+  writeFileSync(targetFile, html, 'utf8');
+}
+
+relocateHtml('src/sidepanel/sidepanel.html', 'sidepanel/sidepanel.html', 'sidepanel');
+relocateHtml('src/offscreen/offscreen.html', 'offscreen/offscreen.html', 'offscreen');
+if (existsSync(resolve(DIST, 'src'))) {
   rmSync(resolve(DIST, 'src'), { recursive: true, force: true });
 }
 

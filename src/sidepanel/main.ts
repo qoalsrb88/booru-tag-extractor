@@ -24,6 +24,7 @@ import type {
   ClassifyTagsResponse,
   FetchImageResponse,
   InspectTabResponse,
+  QuickInferResponse,
   RuntimeMessage,
   ScanImagesResponse,
 } from '../shared/messages';
@@ -1803,7 +1804,53 @@ function bindEvents(): void {
 
   // Service Worker 브로드캐스트 수신 (자기 창만 처리, 소비 성공 시에만 실행)
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-    chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
+    chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+      // 컨텍스트 메뉴 '태그 바로 복사' 시 열려 있는 패널의 로드된 모델을 재사용 (VRAM 2중 점유 방지)
+      if (message.type === 'PANEL_QUICK_INFER' && message.target === 'sidepanel') {
+        const canReuse =
+          Boolean(state.loadedModel) &&
+          state.loadedModel?.id === message.presetId &&
+          state.settings.preferredBackend === message.preferredBackend &&
+          !state.isInferring &&
+          !state.activeModelLoadPromise;
+        if (!canReuse) {
+          sendResponse({
+            ok: false,
+            code: state.isInferring || state.activeModelLoadPromise ? 'BUSY' : 'MODEL_NOT_READY',
+          } satisfies QuickInferResponse);
+          return false;
+        }
+
+        state.isInferring = true;
+        renderTargetCard();
+        void (async () => {
+          try {
+            const result = await workerClient.runInference(message.dataUrl, 0.05);
+            sendResponse({
+              ok: true,
+              tags: result.tags,
+              elapsedMs: result.elapsedMs,
+              backend: result.backend,
+            } satisfies QuickInferResponse);
+          } catch (err) {
+            sendResponse({
+              ok: false,
+              code: 'INFER_FAILED',
+              error: err instanceof Error ? err.message : String(err),
+            } satisfies QuickInferResponse);
+          } finally {
+            state.isInferring = false;
+            const shouldReRun = state.pendingInferAfterBusy;
+            state.pendingInferAfterBusy = false;
+            renderTargetCard();
+            if (shouldReRun) {
+              void runAiOnCurrentTarget();
+            }
+          }
+        })();
+        return true;
+      }
+
       if (message.type === 'PENDING_ACTION_READY') {
         if (
           state.currentWindowId !== undefined &&

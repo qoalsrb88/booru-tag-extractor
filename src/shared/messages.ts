@@ -1,9 +1,11 @@
 import type {
   BooruExtractResult,
+  ExecutionBackend,
   PendingAction,
   ScannedImage,
   TagCategory,
   TagClassificationMap,
+  TagItem,
 } from './types';
 
 export interface ClassifyTagInput {
@@ -27,7 +29,42 @@ export type RuntimeMessage =
   | { type: 'CONSUME_PENDING_ACTION'; windowId?: number }
   | { type: 'PENDING_ACTION_READY'; action: PendingAction }
   | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; windowId: number; url: string }
-  | { type: 'CLASSIFY_TAGS'; tags: ClassifyTagInput[] };
+  | { type: 'CLASSIFY_TAGS'; tags: ClassifyTagInput[] }
+  | {
+      type: 'OFFSCREEN_INFER_IMAGE';
+      target: 'offscreen';
+      dataUrl: string;
+      presetId: string;
+      preferredBackend: ExecutionBackend;
+    }
+  | {
+      type: 'OFFSCREEN_COPY_TEXT';
+      target: 'offscreen';
+      text: string;
+    }
+  | {
+      type: 'PANEL_QUICK_INFER';
+      target: 'sidepanel';
+      dataUrl: string;
+      presetId: string;
+      preferredBackend: ExecutionBackend;
+    };
+
+export type QuickInferErrorCode = 'MODEL_NOT_READY' | 'BUSY' | 'INFER_FAILED';
+
+export interface QuickInferResponse {
+  ok: boolean;
+  tags?: TagItem[];
+  elapsedMs?: number;
+  backend?: 'webgpu' | 'wasm';
+  code?: QuickInferErrorCode;
+  error?: string;
+}
+
+export interface OffscreenCopyResponse {
+  ok: boolean;
+  error?: string;
+}
 
 export interface ClassifyTagsResponse {
   ok: boolean;
