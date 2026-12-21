@@ -109,6 +109,14 @@
                 <button id="btn-run-ai" type="button" class="btn btn-primary btn-sm">
                   AI 태거로 추론
                 </button>
+                <button
+                  id="btn-run-vlm"
+                  type="button"
+                  class="btn btn-vlm btn-sm"
+                  title="VLM으로 태그가 놓친 세부 디테일을 NAI v5 자연어로 보강합니다"
+                >
+                  V5 보강
+                </button>
                 <button id="btn-open-local-img" type="button" class="btn btn-ghost btn-sm">
                   이미지 변경
                 </button>
@@ -234,6 +242,29 @@
           >
             <span class="copy-resize-grip" aria-hidden="true"></span>
           </div>
+        </section>
+
+        <!-- VLM 심층 보강 (NAI v5 자연어 디테일 칩) -->
+        <section id="vlm-details-card" class="card vlm-details-card is-hidden">
+          <div class="vlm-details-head">
+            <div class="vlm-details-title">
+              <span class="pill pill-vlm">V5 보강</span>
+              <span id="vlm-details-meta" class="meta-muted"></span>
+            </div>
+            <div class="vlm-details-actions">
+              <button id="btn-vlm-toggle-all" type="button" class="link-btn vlm-action-btn">
+                전체 끄기
+              </button>
+              <button id="btn-vlm-copy-only" type="button" class="link-btn vlm-action-btn">
+                보강만 복사
+              </button>
+              <button id="btn-vlm-regenerate" type="button" class="link-btn vlm-action-btn">
+                다시 생성
+              </button>
+            </div>
+          </div>
+          <div id="vlm-stale-hint" class="vlm-stale-hint is-hidden"></div>
+          <div id="vlm-chip-list" class="vlm-chip-list"></div>
         </section>
 
         <!-- 태그 칩 목록 -->
@@ -401,9 +432,126 @@
           </p>
         </section>
 
+        <section id="vlm-settings-card" class="card">
+          <div class="section-head">
+            <h2>6. VLM 심층 보강 (NAI v5 자연어 · 선택)</h2>
+            <span id="vlm-config-pill" class="pill pill-muted">미설정</span>
+          </div>
+          <p class="help-text">
+            기존 태그를 근거로 삼아 태그만으로 잡기 어려운 재질·조명·손동작·표정·배경 디테일을 NAI
+            v5 자연어로 보강합니다. API 키는 이 브라우저 로컬 저장소에만 별도 보관됩니다.
+          </p>
+
+          <div class="field">
+            <label for="select-vlm-provider">활성 VLM 백엔드 (프로바이더별 설정 자동 보존)</label>
+            <select id="select-vlm-provider"></select>
+          </div>
+          <p id="vlm-provider-desc" class="help-text help-text-compact"></p>
+
+          <div class="field">
+            <label for="input-vlm-base-url">API Base URL</label>
+            <input
+              id="input-vlm-base-url"
+              type="url"
+              spellcheck="false"
+              placeholder="https://... 또는 http://localhost:11434/v1"
+            />
+          </div>
+          <p id="vlm-http-warn" class="vlm-inline-warn is-hidden">
+            주의: 원격 서버에 암호화되지 않은 http:// 연결을 사용 중입니다. API 키 전송 시 https://
+            사용을 권장합니다.
+          </p>
+
+          <div class="field">
+            <label for="input-vlm-model">모델 ID</label>
+            <div class="input-with-btn">
+              <input
+                id="input-vlm-model"
+                type="text"
+                spellcheck="false"
+                placeholder="모델 ID 입력"
+              />
+              <button id="btn-vlm-fetch-models" type="button" class="btn btn-ghost btn-sm">
+                목록 조회
+              </button>
+            </div>
+            <select id="select-vlm-model-list" class="is-hidden" aria-label="조회된 모델 선택"></select>
+          </div>
+
+          <div class="field">
+            <label id="label-vlm-api-key" for="input-vlm-api-key">API 키</label>
+            <div class="input-with-btn">
+              <input
+                id="input-vlm-api-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="API 키 입력"
+              />
+              <button id="btn-vlm-toggle-key" type="button" class="btn btn-ghost btn-sm">
+                보기
+              </button>
+              <button id="btn-vlm-clear-key" type="button" class="btn btn-ghost btn-sm danger-text">
+                삭제
+              </button>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-vlm-save" type="button" class="btn btn-primary btn-sm">
+              VLM 설정 저장
+            </button>
+            <button id="btn-vlm-test" type="button" class="btn btn-ghost btn-sm">
+              연결 테스트
+            </button>
+          </div>
+          <div id="vlm-test-status" class="preset-status is-hidden"></div>
+
+          <div class="vlm-divider"></div>
+
+          <div class="vlm-options-grid">
+            <div class="field">
+              <label for="select-vlm-style">자연어 문체</label>
+              <select id="select-vlm-style">
+                <option value="phrases">간결한 구문형 (추천)</option>
+                <option value="sentences">자연어 문장형</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="select-vlm-depth">보강 강도</label>
+              <select id="select-vlm-depth">
+                <option value="concise">간결 (2~4개)</option>
+                <option value="standard">표준 (4~7개 · 추천)</option>
+                <option value="detailed">심층 (7~12개)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="select-vlm-max-dim">전송 이미지 최대 해상도 (비용·속도 최적화)</label>
+            <select id="select-vlm-max-dim">
+              <option value="768">768px (빠름 · 토큰 절약)</option>
+              <option value="1024">1024px (균형 · 추천)</option>
+              <option value="1536">1536px (고세부 디테일)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="textarea-vlm-custom">추가 지시문 (선택 · 최대 600자)</label>
+            <textarea
+              id="textarea-vlm-custom"
+              rows="2"
+              maxlength="600"
+              placeholder="예: 의상 원단 질감, 반사광, 손가락 위치 디테일에 특히 집중해 줘"
+            ></textarea>
+          </div>
+
+          <p id="vlm-fallback-hint" class="help-text help-text-compact"></p>
+        </section>
+
         <section id="update-card" class="card">
           <div class="section-head">
-            <h2>6. 버전 · 업데이트</h2>
+            <h2>7. 버전 · 업데이트</h2>
             <span id="current-version-pill" class="pill pill-muted">v0.3.0</span>
           </div>
           <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>

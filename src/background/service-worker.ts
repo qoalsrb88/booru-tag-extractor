@@ -46,35 +46,61 @@ const REFERER_RULE_SPECS = [
 // 아이콘 클릭 시 사이드 패널 자동 열기 (openPanelOnActionClick 속성명 정확히 준수)
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 
-// 확장 프로그램 자체 요청(initiatorDomains: [chrome.runtime.id])에만 Referer 보정 규칙 등록
+const LOCAL_VLM_ORIGIN_RULE_ID = 106;
+
+// 확장 프로그램 자체 요청(initiatorDomains: [chrome.runtime.id])에만 Referer/로컬 Origin 보정 규칙 등록
 async function registerExtensionRefererRules(): Promise<void> {
   const extDomain = chrome.runtime.id;
   if (!extDomain || !chrome.declarativeNetRequest?.updateDynamicRules) return;
 
-  const removeRuleIds = REFERER_RULE_SPECS.map((r) => r.id);
-  const addRules: chrome.declarativeNetRequest.Rule[] = REFERER_RULE_SPECS.map((spec) => ({
-    id: spec.id,
-    priority: 1,
-    action: {
-      type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
-      requestHeaders: [
-        {
-          header: 'Referer',
-          operation: chrome.declarativeNetRequest.HeaderOperation.SET,
-          value: spec.referer,
-        },
-      ],
+  const removeRuleIds = [...REFERER_RULE_SPECS.map((r) => r.id), LOCAL_VLM_ORIGIN_RULE_ID];
+  const addRules: chrome.declarativeNetRequest.Rule[] = [
+    ...REFERER_RULE_SPECS.map((spec) => ({
+      id: spec.id,
+      priority: 1,
+      action: {
+        type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+        requestHeaders: [
+          {
+            header: 'Referer',
+            operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+            value: spec.referer,
+          },
+        ],
+      },
+      condition: {
+        initiatorDomains: [extDomain],
+        requestDomains: [...spec.domains],
+        resourceTypes: [
+          chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+          chrome.declarativeNetRequest.ResourceType.IMAGE,
+          chrome.declarativeNetRequest.ResourceType.OTHER,
+        ],
+      },
+    })),
+    {
+      // 로컬 Ollama/LM Studio 기본 설정에서 chrome-extension:// Origin 헤더로 403 차단되는 문제 방지
+      id: LOCAL_VLM_ORIGIN_RULE_ID,
+      priority: 1,
+      action: {
+        type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: chrome.declarativeNetRequest.HeaderOperation.REMOVE,
+          },
+        ],
+      },
+      condition: {
+        initiatorDomains: [extDomain],
+        requestDomains: ['localhost', '127.0.0.1'],
+        resourceTypes: [
+          chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+          chrome.declarativeNetRequest.ResourceType.OTHER,
+        ],
+      },
     },
-    condition: {
-      initiatorDomains: [extDomain],
-      requestDomains: [...spec.domains],
-      resourceTypes: [
-        chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-        chrome.declarativeNetRequest.ResourceType.IMAGE,
-        chrome.declarativeNetRequest.ResourceType.OTHER,
-      ],
-    },
-  }));
+  ];
 
   try {
     await chrome.declarativeNetRequest.updateDynamicRules({

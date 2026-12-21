@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import {
+  buildCombinedCopyText,
+  buildCopyGroups,
   buildCopyText,
+  buildVlmOnlyCopyText,
   compareBooruAndAiTags,
   formatSingleTag,
   parseBlacklistInput,
@@ -140,5 +143,54 @@ describe('태그 포맷팅·필터링·비교 로직', () => {
       'low_res',
       'signature',
     ]);
+  });
+
+  it('기존 태그 그룹과 VLM 자연어 보강을 NAI V5 하이브리드 포맷으로 정확히 결합한다', () => {
+    const settings: FormatSettings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      extractionPreset: 'raw-all',
+      escapeParens: false,
+      lineBreakByCategory: true,
+      trailingComma: true,
+    };
+    const tags: TagItem[] = [
+      { name: 'alice_(blue_archive)', category: 'character' },
+      { name: '1girl', category: 'general' },
+    ];
+    const groups = buildCopyGroups(tags, settings, new Set());
+    const details = [
+      'sheer lace sleeves (delicate trim)',
+      'warm afternoon rim light across her cheek.',
+    ];
+
+    // VLM 비어있으면 기존 출력과 완전 동일
+    expect(buildCombinedCopyText(groups, [], settings, 'phrases')).toBe(
+      'alice (blue archive),\n1girl,',
+    );
+
+    // 줄바꿈 ON + 구문형 + 마지막 쉼표 ON
+    expect(buildCombinedCopyText(groups, details, settings, 'phrases')).toBe(
+      'alice (blue archive),\n1girl,\nsheer lace sleeves (delicate trim), warm afternoon rim light across her cheek,',
+    );
+
+    // 줄바꿈 OFF + 로컬 괄호 이스케이프 ON + 문장형
+    expect(
+      buildCombinedCopyText(
+        groups,
+        details,
+        { ...settings, lineBreakByCategory: false, escapeParens: true },
+        'sentences',
+      ),
+    ).toBe(
+      'alice (blue archive), 1girl, sheer lace sleeves \\(delicate trim\\). warm afternoon rim light across her cheek.',
+    );
+
+    // 태그 0개 단독 VLM 보강
+    expect(buildVlmOnlyCopyText(details, settings, 'phrases')).toBe(
+      'sheer lace sleeves (delicate trim), warm afternoon rim light across her cheek,',
+    );
+    expect(buildCombinedCopyText([], details, settings, 'sentences')).toBe(
+      'sheer lace sleeves (delicate trim). warm afternoon rim light across her cheek.',
+    );
   });
 });
