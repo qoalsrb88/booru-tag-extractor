@@ -1,24 +1,27 @@
 # 현재 작업 상태 (Working Memory — 덮어쓰기 전용, ≤ 100줄)
 
-- **갱신:** 2026-12-21 · **브랜치/버전:** `main` (`v0.3.0` 릴리스 완료)
-- **현재 단계:** `v0.3.0` (TagOrganizer 시맨틱 프리셋 4종 · 우클릭 1뎁스 바로 복사 · 마지막 쉼표 · 카테고리 줄바꿈 · 옅은 색상 하이라이트) GitHub Releases 게시 완료
+- **갱신:** 2026-12-21 · **브랜치/버전:** `main` (`v0.3.0` + NAI v5 하이브리드 VLM 심층 보강 1단계 반영)
+- **현재 단계:** VLM 심층 보강(1단계: 기존 태그 앵커 + NAI v5 자연어 보강 블록) 구현 · 3계열 교차 리뷰(Codex + Claude) 완료 · `main` 통합 완료
 
 ## 방금 끝난 일
-- **마지막 쉼표 기본 적용 (`trailingComma: true`):** 프롬프트 중간 삽입 용도에 맞춰 쉼표 구분 활성 시 마지막 태그 끝에 `,` 기본 추가(줄바꿈 모드에서는 각 중간 줄 끝도 `,\n` 유지). `모델 · 설정 > 4. 출력 포맷 (고급)`에서 토글 가능.
-- **카테고리별 줄바꿈 (`lineBreakByCategory: true`):** `TagOrganizer` 기본 레이아웃(`layouts.default.sections`: 인원·캐릭터/종족·스타일·구도·시선·행동·의상·신체·표정·눈·머리카락·사물·이펙트·배경·메타·미분류, `전체 원본`은 Booru 1차 카테고리) 기준 세부 섹션별 줄바꿈 및 정렬 통일. 메인 `태그 결과` 탭 복사 프롬프트 헤더에 `카테고리 줄바꿈` 토글 배치(사이드 패널·Booru 퀵 복사·우클릭 복사 공통 반영).
-- **카테고리별 옅은 색상 하이라이트:** 중앙 `복사 프롬프트` 미리보기를 리치 컬러 뷰(`div.copy-preview` + `.preview-seg`, 줄바꿈 ON/OFF 모두 구간별 하이라이트 유지·드래그 선택 가능)로 전환하고, 하단 태그 칩도 세부 섹션별 구분 팔레트(`--chip-rgb`) 기반 옅은 틴트 배경으로 통일.
-- **이미지 우클릭 1뎁스 컨텍스트 메뉴 (`imageContextMenuMode: 'quick-copy'` 기본):** Chrome의 2항목 이상 자동 서브메뉴 묶음 정책을 해소하기 위해 기본값을 `태그 바로 복사만 표시(1뎁스 직통)`로 전환하고, `모델 · 설정 > 5. Booru 퀵 복사 · 이미지 우클릭 메뉴`에서 `바로 복사만(1뎁스) / 상세 추출만(1뎁스) / 둘 다 표시(서브메뉴)` 3종 실시간 전환 지원.
-- `vitest` 49/49 PASS · `typecheck` · `build` · `release:pack` 통과 및 GitHub Releases `v0.3.0` 게시 완료.
+- **신규 `src/vlm/` 계층 구현 (`types`, `storage`, `image-prepare`, `prompt-builder`, `providers`, `client`):**
+  - 6종 백엔드(`Gemini` · `OpenAI` · `OpenRouter` · `로컬 Ollama` · `로컬 LM Studio` · `커스텀 OpenAI 호환`)별 URL·모델·API 키를 독립 보존하며, API 키는 `chrome.storage.local`의 별도 키(`booruTagExtractor.vlmSecrets.v1`)로 격리·단일 원자 저장(`saveVlmProviderAtomic`) 및 다중 창 동기화 지원.
+  - 전송 전 장변 768/1024/1536px JPEG 리사이즈·압축, 현재 추출 프리셋(`캐릭터 디자인`/`씬 전체`/`포즈·구도`/`전체 원본`) 스코프 자동 연동, 구문형/문장형·강도 3단계·추가 지시문 지원, JSON 파싱 실패 시 폴백 파서 및 세션 LRU 캐시(24건)·`AbortController` 취소·`targetGen` 가드 적용.
+  - 클라우드 안전 필터 거절(`refusal`) 시 기존 태그 100% 보존 + 설정된 실제 루프백 로컬 백엔드 원클릭 재시도(`requireLoopback` 재검증) + `service-worker.ts` 로컬 루프백 `Origin` 헤더 제거 DNR 규칙 추가.
+- **사이드 패널 UI·복사 포맷 통합 (`tag-format.ts`, `sidepanel.html/css`, `main.ts`):**
+  - `태그 결과` 탭에 `V5 보강` 수동 버튼(우클릭·Booru 퀵 복사는 기존 0원·즉시 동작 유지), `V5 자연어 보강` 칩 카드(개별 ON/OFF 토글 · 전체 끄기/켜기 · 보강만 복사 · 다시 생성), 복사 프롬프트 하단 V5 세그먼트 실시간 결합.
+  - `모델 · 설정` 탭에 `6. VLM 심층 보강 (NAI v5 자연어 · 선택)` 카드 추가(모델 목록 조회·연결 테스트·원격 `http://` 경고).
+- **검증:** `vitest` 61/61 PASS · `typecheck` · `build` 통과 · 420×860 `?demo=1` 시각 검증 완료 · 모드 B 3계열 교차 리뷰(Codex 1·2차 + Claude `cc1` 1·3차) 결함 전량 반영.
 
 ## 바로 할 다음 작업 (우선순위 순)
-1. 실제 크롬 확장 로드 상태에서 `v0.2.0 → v0.3.0` 자동 업데이트 알림 및 `업데이트.bat` 동작 스모크 확인.
-2. Pinterest/Danbooru 우클릭 1뎁스 `태그 바로 복사` 및 줄바꿈·색상·프리셋 전환 실사용 점검.
+1. 크롬 확장 로드 상태에서 실제 Gemini / OpenRouter / 로컬 Ollama(`qwen2.5vl`) 연동 스모크 테스트.
+2. 필요 시 2단계 확장(멀티캐릭터 `Base` + `Character 1..N` 분리 뷰 · 스트리밍) 검토 및 다음 버전 릴리스 패키징(`sync:tagorg` → `release:pack`).
 
 ## 열린 결정 / 주의사항
 - `models/` 내 사용자 동봉 `.onnx`/`.csv`는 빌드·업데이트 모든 경로에서 반드시 보존.
-- `public/data/tagpack.json.gz`는 `.gitignore` 대상이며 릴리스 전 `npm.cmd run sync:tagorg` 후 `release:pack` 실행 필수(해시 불일치 시 자동 차단).
-- 공개 저장소이므로 개인 경로·민감 정보·내부 주소 유입 금지.
+- `public/data/tagpack.json.gz`는 `.gitignore` 대상이며 릴리스 전 `npm.cmd run sync:tagorg` 후 `release:pack` 실행 필수.
+- 공개 저장소이므로 개인 경로·API 키·민감 정보 유입 금지.
 
 ## 이번 작업에서 읽을 파일
 - `AGENTS.md` — 프로젝트 불변식 및 검증 명령
-- `README.md` — 설치·동기화·업데이트·릴리스 가이드
+- `src/vlm/*` — VLM 심층 보강 모듈
