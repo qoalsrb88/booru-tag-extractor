@@ -12,16 +12,31 @@ import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
   DEFAULT_SETTINGS,
+  EXTRACTION_PRESETS,
   MODEL_PRESETS,
   PREVIEW_HEIGHT_DEFAULT,
   RELEASES_PAGE_URL,
+  SEMANTIC_GROUP_COLORS,
+  SEMANTIC_GROUP_LABELS,
+  SEMANTIC_GROUP_ORDER,
 } from '../shared/constants';
 import type {
+  ClassifyTagsResponse,
   FetchImageResponse,
   InspectTabResponse,
   RuntimeMessage,
   ScanImagesResponse,
 } from '../shared/messages';
+import {
+  createEmptyClassificationMap,
+  fallbackClassifyTag,
+  getPresetLabel,
+  hasClassification,
+  lookupClassification,
+  matchesExtractionPreset,
+  resolveSemanticForPreset,
+  sortTagsBySemanticOrder,
+} from '../shared/presets';
 import { clampPreviewHeight, loadSettings, saveSettings } from '../shared/storage';
 import {
   checkForUpdate,
@@ -42,11 +57,13 @@ import {
 import type {
   BooruExtractResult,
   ExecutionBackend,
+  ExtractionPresetId,
   FormatSettings,
   LoadedModelInfo,
   PendingAction,
   PreprocessProfile,
   ScannedImage,
+  SemanticMainCategory,
   TagCategory,
   TagItem,
 } from '../shared/types';
@@ -87,6 +104,16 @@ const state = {
   currentImageUrl: null as string | null,
   currentImageCaption: '',
   disabledTags: new Set<string>(),
+  /** 프리셋 제외 규칙을 덮어써 사용자가 예외 포함한 정규화 태그명 집합 */
+  includedOverrides: new Set<string>(),
+  /** TagOrganizer 시맨틱 분류 캐시 (프로토타입 안전 null-prototype 객체) */
+  classifications: createEmptyClassificationMap(),
+  /** TagPack 사용 가능 여부 (null=미확인, true=로드됨, false=미탑재 폴백) */
+  tagPackAvailable: null as boolean | null,
+  /** 진행 중인 CLASSIFY_TAGS 요청 수 (분류 완료 전 미완성 시맨틱 복사 방지) */
+  classifyingCount: 0,
+  /** 하단 '프리셋으로 제외됨' 접이식 열림 상태 유지 */
+  excludedSectionOpen: false,
   loadedModel: null as LoadedModelInfo | null,
   presetAvail: new Map<string, PresetAvailability>(),
   scannedImages: [] as ScannedImage[],
@@ -158,10 +185,14 @@ const dom = {
   sliderCharacter: el<HTMLInputElement>('slider-character'),
   valCharacter: el<HTMLSpanElement>('val-character'),
 
+  presetBar: el<HTMLDivElement>('preset-bar'),
   categoryFilters: el<HTMLDivElement>('category-filters'),
+  btnSyntaxNai: el<HTMLButtonElement>('btn-syntax-nai'),
+  btnSyntaxLocal: el<HTMLButtonElement>('btn-syntax-local'),
+  wrapDesignProps: el<HTMLLabelElement>('wrap-design-props'),
+  optDesignProps: el<HTMLInputElement>('opt-design-props'),
   optComma: el<HTMLInputElement>('opt-comma'),
   optUnderscore: el<HTMLInputElement>('opt-underscore'),
-  optEscape: el<HTMLInputElement>('opt-escape'),
   btnResetToggles: el<HTMLButtonElement>('btn-reset-toggles'),
 
   tagGroups: el<HTMLElement>('tag-groups'),
@@ -332,6 +363,118 @@ function getActiveTagList(): TagItem[] {
   return aiFiltered;
 }
 
+function renderPresetBar(): void {
+  dom.presetBar.replaceChildren();
+  for (const preset of EXTRACTION_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const active = state.settings.extractionPreset === preset.id;
+    btn.className = `preset-btn${active ? ' is-active' : ''}`;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(active));
+    btn.title = preset.description;
+    btn.textContent = preset.shortLabel;
+    btn.addEventListener('click', () => {
+      if (state.settings.extractionPreset === preset.id) return;
+      state.settings.extractionPreset = preset.id as ExtractionPresetId;
+      state.includedOverrides.clear();
+      void saveSettings(state.settings);
+      syncPresetControlsUi();
+      void ensureActiveTagsClassified();
+      renderTagsAndFooter();
+      showToast(`프리셋 전환: ${preset.label}`);
+    });
+    dom.presetBar.appendChild(btn);
+  }
+}
+
+function syncPresetControlsUi(): void {
+  renderPresetBar();
+  const isRawAll = state.settings.extractionPreset === 'raw-all';
+  const isDesign = state.settings.extractionPreset === 'character-design';
+  dom.categoryFilters.classList.toggle('is-hidden', !isRawAll);
+  dom.wrapDesignProps.classList.toggle('is-hidden', !isDesign);
+  dom.optDesignProps.checked = state.settings.includeDesignProps;
+  dom.wrapDesignProps.classList.toggle('is-checked', state.settings.includeDesignProps);
+  dom.btnSyntaxNai.classList.toggle('is-active', !state.settings.escapeParens);
+  dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
+}
+
+const PACK_FALLBACK_WARN_TEXT =
+  '분류 팩(data/tagpack.json.gz)이 없어 기본 폴백 모드로 동작합니다. 릴리스 패키지 또는 sync:tagorg를 확인해 주세요.';
+
+function syncPackFallbackBanner(): void {
+  const shouldWarn =
+    state.tagPackAvailable === false && state.settings.extractionPreset !== 'raw-all';
+  if (shouldWarn) {
+    if (dom.banner.classList.contains('is-hidden') || dom.banner.textContent === PACK_FALLBACK_WARN_TEXT) {
+      showBanner('warn', PACK_FALLBACK_WARN_TEXT);
+    }
+  } else if (dom.banner.textContent === PACK_FALLBACK_WARN_TEXT) {
+    showBanner(null);
+  }
+}
+function hasUnclassifiedActiveTags(tags: readonly TagItem[]): boolean {
+  for (const t of tags) {
+    const norm = normalizeTagName(t.name);
+    if (norm && !hasClassification(state.classifications, t.category, norm)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 현재 활성 태그 중 아직 분류되지 않은 태그를 Service Worker(TagPack)에 요청해 캐시한다. */
+async function ensureActiveTagsClassified(): Promise<void> {
+  const tags = getActiveTagList();
+  if (tags.length === 0) return;
+  if (state.tagPackAvailable === false) {
+    syncPackFallbackBanner();
+    return;
+  }
+
+  const missing: { name: string; category: TagCategory }[] = [];
+  const seen = new Set<string>();
+  for (const t of tags) {
+    const norm = normalizeTagName(t.name);
+    if (!norm) continue;
+    const dedupeKey = `${t.category}:${norm}`;
+    if (seen.has(dedupeKey) || hasClassification(state.classifications, t.category, norm)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    missing.push({ name: t.name, category: t.category });
+  }
+  if (missing.length === 0) return;
+
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+
+  const genAtStart = state.targetGen;
+  state.classifyingCount += 1;
+  renderTagsAndFooter();
+  try {
+    const res = (await chrome.runtime.sendMessage({
+      type: 'CLASSIFY_TAGS',
+      tags: missing,
+    } satisfies RuntimeMessage)) as ClassifyTagsResponse | undefined;
+    if (!res?.ok) return;
+    state.tagPackAvailable = res.packLoaded;
+    if (res.packLoaded && res.classifications) {
+      for (const key of Object.keys(res.classifications)) {
+        state.classifications[key] = res.classifications[key];
+      }
+    }
+  } catch {
+    // Service Worker 미응답 시 기존 상태 유지
+  } finally {
+    state.classifyingCount = Math.max(0, state.classifyingCount - 1);
+    syncPackFallbackBanner();
+    if (genAtStart === state.targetGen || Object.keys(state.classifications).length > 0) {
+      renderTagsAndFooter();
+    }
+  }
+}
+
 function renderCategoryFilterBar(): void {
   dom.categoryFilters.replaceChildren();
   for (const cat of CATEGORY_ORDER) {
@@ -423,9 +566,115 @@ function renderTargetCard(): void {
   }
 }
 
+function createTagChipElement(
+  tag: TagItem,
+  opts: {
+    isCompareMode: boolean;
+    isBlacklisted: boolean;
+    isDisabled: boolean;
+    isExcludedByPreset: boolean;
+    isOverrideInclude: boolean;
+    borderColor?: string;
+  },
+): HTMLDivElement {
+  const norm = normalizeTagName(tag.name);
+  const chip = document.createElement('div');
+  const classes = ['tag-chip'];
+  if (opts.isDisabled) classes.push('is-disabled');
+  if (opts.isExcludedByPreset) classes.push('is-excluded');
+  if (opts.isOverrideInclude) classes.push('is-override');
+  chip.className = classes.join(' ');
+  chip.dataset.cat = tag.category;
+  if (opts.borderColor) {
+    chip.style.borderLeft = `3px solid ${opts.borderColor}`;
+  }
+
+  chip.title = opts.isBlacklisted
+    ? '블랙리스트로 제외됨 (모델·설정 탭에서 해제 가능)'
+    : opts.isExcludedByPreset
+      ? '클릭: 이번 복사 프롬프트에 예외 포함'
+      : opts.isOverrideInclude
+        ? '예외 포함됨 · 클릭하면 다시 프리셋 제외 목록으로 되돌림'
+        : '클릭: 복사 포함/제외 토글';
+
+  const nameSpan = document.createElement('span');
+  nameSpan.textContent = formatSingleTag(tag.name, state.settings);
+  chip.appendChild(nameSpan);
+
+  if (opts.isCompareMode && tag.source) {
+    const origin = document.createElement('span');
+    origin.className = `origin-tag origin-${tag.source}`;
+    origin.textContent =
+      tag.source === 'both' ? '일치' : tag.source === 'booru' ? '원본' : 'AI';
+    chip.appendChild(origin);
+  }
+
+  if (tag.confidence !== undefined) {
+    const score = document.createElement('span');
+    score.className = 'tag-score';
+    score.textContent = `${Math.round(tag.confidence * 100)}%`;
+    chip.appendChild(score);
+  }
+
+  const banBtn = document.createElement('button');
+  banBtn.type = 'button';
+  banBtn.className = 'tag-ban-btn';
+  banBtn.textContent = '×';
+  banBtn.title = '블랙리스트에 추가';
+  banBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!state.settings.blacklist.includes(norm)) {
+      state.settings.blacklist = [...state.settings.blacklist, norm];
+      state.includedOverrides.delete(norm);
+      syncBlacklistUi();
+      void saveSettings(state.settings);
+      renderTagsAndFooter();
+      showToast(`블랙리스트 추가: ${norm}`);
+    }
+  });
+  chip.appendChild(banBtn);
+
+  chip.addEventListener('click', () => {
+    if (opts.isBlacklisted) {
+      showToast('블랙리스트에 등록된 태그입니다.');
+      return;
+    }
+    if (opts.isExcludedByPreset) {
+      state.disabledTags.delete(norm);
+      state.includedOverrides.add(norm);
+      renderTagsAndFooter();
+      return;
+    }
+    if (opts.isOverrideInclude) {
+      state.includedOverrides.delete(norm);
+      renderTagsAndFooter();
+      return;
+    }
+    if (state.disabledTags.has(norm)) {
+      state.disabledTags.delete(norm);
+    } else {
+      state.disabledTags.add(norm);
+    }
+    renderTagsAndFooter();
+  });
+
+  return chip;
+}
+
 function renderTagsAndFooter(): void {
+  syncPackFallbackBanner();
   const activeTags = getActiveTagList();
   const blacklistSet = buildBlacklistSet(state.settings.blacklist);
+  const isSemanticPreset = state.settings.extractionPreset !== 'raw-all';
+  const packAvailable =
+    state.tagPackAvailable === true ||
+    (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+  const waitingForClassification =
+    isSemanticPreset &&
+    state.tagPackAvailable !== false &&
+    state.classifyingCount > 0 &&
+    hasUnclassifiedActiveTags(activeTags);
+  const useSemanticView = isSemanticPreset && packAvailable;
 
   dom.tagGroups.replaceChildren();
   if (activeTags.length === 0) {
@@ -435,6 +684,129 @@ function renderTagsAndFooter(): void {
       ? '브라우저에서 이미지를 분석 중입니다...'
       : '추출된 태그가 없습니다. Booru 포스트를 열거나 이미지를 선택해 주세요.';
     dom.tagGroups.appendChild(empty);
+  } else if (useSemanticView) {
+    const isCompareMode =
+      Boolean(state.booruResult && state.aiRawTags) && state.compareView === 'compare';
+
+    const includedByGroup = new Map<SemanticMainCategory, TagItem[]>();
+    for (const g of SEMANTIC_GROUP_ORDER) includedByGroup.set(g, []);
+    const excludedTags: TagItem[] = [];
+
+    for (const tag of activeTags) {
+      const norm = normalizeTagName(tag.name);
+      const semantic =
+        resolveSemanticForPreset(tag, state.classifications, norm, true) ??
+        fallbackClassifyTag(tag.category);
+      const passesPreset = matchesExtractionPreset(tag, semantic, state.settings);
+      const isOverrideInclude = state.includedOverrides.has(norm);
+
+      if (passesPreset || isOverrideInclude) {
+        includedByGroup.get(semantic.main)?.push(tag);
+      } else {
+        excludedTags.push(tag);
+      }
+    }
+
+    let renderedIncludedCount = 0;
+    for (const group of SEMANTIC_GROUP_ORDER) {
+      const rawList = includedByGroup.get(group) ?? [];
+      if (rawList.length === 0) continue;
+      const list = sortTagsBySemanticOrder(rawList, state.classifications, normalizeTagName);
+      renderedIncludedCount += list.length;
+
+      const section = document.createElement('div');
+      const heading = document.createElement('div');
+      heading.className = 'tag-group-title';
+
+      const dot = document.createElement('span');
+      dot.className = 'cat-dot';
+      dot.style.background = SEMANTIC_GROUP_COLORS[group];
+      const titleText = document.createElement('span');
+      titleText.textContent = `${SEMANTIC_GROUP_LABELS[group]} (${list.length})`;
+      heading.append(dot, titleText);
+
+      const chipList = document.createElement('div');
+      chipList.className = 'tag-chip-list';
+
+      for (const tag of list) {
+        const norm = normalizeTagName(tag.name);
+        const semantic =
+          lookupClassification(state.classifications, tag.category, norm) ??
+          fallbackClassifyTag(tag.category);
+        const isBlacklisted = blacklistSet.has(norm);
+        const isOverrideInclude =
+          state.includedOverrides.has(norm) &&
+          !matchesExtractionPreset(tag, semantic, state.settings);
+        const isDisabled = state.disabledTags.has(norm) || isBlacklisted;
+
+        chipList.appendChild(
+          createTagChipElement(tag, {
+            isCompareMode,
+            isBlacklisted,
+            isDisabled,
+            isExcludedByPreset: false,
+            isOverrideInclude,
+            borderColor: SEMANTIC_GROUP_COLORS[group],
+          }),
+        );
+      }
+
+      section.append(heading, chipList);
+      dom.tagGroups.appendChild(section);
+    }
+
+    if (renderedIncludedCount === 0) {
+      const emptyPreset = document.createElement('div');
+      emptyPreset.className = 'empty-tags-hint';
+      emptyPreset.textContent = `'${getPresetLabel(state.settings.extractionPreset)}' 프리셋에 해당하는 태그가 없습니다. 아래 제외 목록에서 필요한 태그를 클릭해 추가할 수 있습니다.`;
+      dom.tagGroups.appendChild(emptyPreset);
+    }
+
+    if (excludedTags.length > 0) {
+      const sortedExcluded = sortTagsBySemanticOrder(
+        excludedTags,
+        state.classifications,
+        normalizeTagName,
+      );
+      const details = document.createElement('details');
+      details.className = 'excluded-details';
+      details.open = state.excludedSectionOpen;
+      details.addEventListener('toggle', () => {
+        state.excludedSectionOpen = details.open;
+      });
+
+      const summary = document.createElement('summary');
+      summary.className = 'excluded-summary';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `프리셋으로 제외됨 (${sortedExcluded.length})`;
+      const hintSpan = document.createElement('span');
+      hintSpan.className = 'excluded-hint';
+      hintSpan.textContent = '클릭해 예외 포함';
+      summary.append(labelSpan, hintSpan);
+
+      const chipList = document.createElement('div');
+      chipList.className = 'tag-chip-list';
+      for (const tag of sortedExcluded) {
+        const norm = normalizeTagName(tag.name);
+        const semantic =
+          lookupClassification(state.classifications, tag.category, norm) ??
+          fallbackClassifyTag(tag.category);
+        const isBlacklisted = blacklistSet.has(norm);
+        chipList.appendChild(
+          createTagChipElement(tag, {
+            isCompareMode,
+            isBlacklisted,
+            isDisabled: isBlacklisted,
+            isExcludedByPreset: true,
+            isOverrideInclude: false,
+            borderColor: SEMANTIC_GROUP_COLORS[semantic.main],
+          }),
+        );
+      }
+
+      details.append(summary, chipList);
+      dom.tagGroups.appendChild(details);
+    }
   } else {
     const byCat = new Map<TagCategory, TagItem[]>();
     for (const cat of CATEGORY_ORDER) byCat.set(cat, []);
@@ -466,66 +838,21 @@ function renderTagsAndFooter(): void {
       for (const tag of list) {
         const norm = normalizeTagName(tag.name);
         const isBlacklisted = blacklistSet.has(norm);
-        const isCatOff = !state.settings.enabledCategories[tag.category];
+        const isCatOff =
+          state.settings.extractionPreset === 'raw-all'
+            ? !state.settings.enabledCategories[tag.category]
+            : tag.category !== 'general';
         const isDisabled = state.disabledTags.has(norm) || isBlacklisted || isCatOff;
 
-        const chip = document.createElement('div');
-        chip.className = `tag-chip${isDisabled ? ' is-disabled' : ''}`;
-        chip.dataset.cat = tag.category;
-        chip.title = isBlacklisted
-          ? '블랙리스트로 제외됨 (모델·설정 탭에서 해제 가능)'
-          : '클릭: 복사 포함/제외 토글';
-
-        const nameSpan = document.createElement('span');
-        nameSpan.textContent = formatSingleTag(tag.name, state.settings);
-        chip.appendChild(nameSpan);
-
-        if (isCompareMode && tag.source) {
-          const origin = document.createElement('span');
-          origin.className = `origin-tag origin-${tag.source}`;
-          origin.textContent =
-            tag.source === 'both' ? '일치' : tag.source === 'booru' ? '원본' : 'AI';
-          chip.appendChild(origin);
-        }
-
-        if (tag.confidence !== undefined) {
-          const score = document.createElement('span');
-          score.className = 'tag-score';
-          score.textContent = `${Math.round(tag.confidence * 100)}%`;
-          chip.appendChild(score);
-        }
-
-        const banBtn = document.createElement('button');
-        banBtn.type = 'button';
-        banBtn.className = 'tag-ban-btn';
-        banBtn.textContent = '×';
-        banBtn.title = '블랙리스트에 추가';
-        banBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (!state.settings.blacklist.includes(norm)) {
-            state.settings.blacklist = [...state.settings.blacklist, norm];
-            syncBlacklistUi();
-            void saveSettings(state.settings);
-            renderTagsAndFooter();
-            showToast(`블랙리스트 추가: ${norm}`);
-          }
-        });
-        chip.appendChild(banBtn);
-
-        chip.addEventListener('click', () => {
-          if (isBlacklisted) {
-            showToast('블랙리스트에 등록된 태그입니다.');
-            return;
-          }
-          if (state.disabledTags.has(norm)) {
-            state.disabledTags.delete(norm);
-          } else {
-            state.disabledTags.add(norm);
-          }
-          renderTagsAndFooter();
-        });
-
-        chipList.appendChild(chip);
+        chipList.appendChild(
+          createTagChipElement(tag, {
+            isCompareMode,
+            isBlacklisted,
+            isDisabled,
+            isExcludedByPreset: false,
+            isOverrideInclude: false,
+          }),
+        );
       }
 
       section.append(heading, chipList);
@@ -533,8 +860,23 @@ function renderTagsAndFooter(): void {
     }
   }
 
-  const copyTags = filterTagsForCopy(activeTags, state.settings, state.disabledTags);
-  const copyText = buildCopyText(activeTags, state.settings, state.disabledTags);
+  if (waitingForClassification) {
+    dom.copyCount.textContent = '분류 중…';
+    dom.copyPreview.value = '';
+    dom.copyPreview.placeholder = 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...';
+    dom.copyBoxCard.classList.remove('has-tags');
+    dom.btnCopy.disabled = true;
+    return;
+  }
+
+  dom.copyPreview.placeholder = '복사할 태그가 없습니다.';
+  const filterOpts = {
+    classifications: packAvailable ? state.classifications : undefined,
+    packAvailable,
+    includedNames: state.includedOverrides,
+  };
+  const copyTags = filterTagsForCopy(activeTags, state.settings, state.disabledTags, filterOpts);
+  const copyText = buildCopyText(activeTags, state.settings, state.disabledTags, filterOpts);
   dom.copyCount.textContent = `${copyTags.length}개 선택`;
   dom.copyPreview.value = copyText;
   dom.copyBoxCard.classList.toggle('has-tags', copyTags.length > 0);
@@ -553,13 +895,13 @@ function syncSettingsControls(): void {
   dom.valCharacter.textContent = state.settings.characterThreshold.toFixed(2);
   dom.optComma.checked = state.settings.separator === 'comma';
   dom.optUnderscore.checked = state.settings.replaceUnderscores;
-  dom.optEscape.checked = state.settings.escapeParens;
   dom.optPageQuickCopy.checked = state.settings.showPageQuickCopy;
   applyPreviewHeight(state.settings.previewHeight);
   dom.selectBackend.value = state.settings.preferredBackend;
   dom.selectCustomPreprocess.value = state.settings.customPreprocess;
   syncBlacklistUi();
   renderCategoryFilterBar();
+  syncPresetControlsUi();
 }
 
 function syncBlacklistUi(): void {
@@ -800,6 +1142,7 @@ async function runAiOnCurrentTarget(): Promise<void> {
     state.pendingInferAfterBusy = false;
     renderTargetCard();
     renderTagsAndFooter();
+    void ensureActiveTagsClassified();
     if (shouldReRun) {
       void runAiOnCurrentTarget();
     }
@@ -813,6 +1156,7 @@ async function tagExternalImageUrl(imageUrl: string, caption?: string): Promise<
   state.aiRawTags = null;
   state.aiElapsedMs = 0;
   state.disabledTags.clear();
+  state.includedOverrides.clear();
   state.currentImageUrl = imageUrl;
   state.currentImageDataUrl = null;
   state.currentImageCaption = caption || imageUrl;
@@ -854,6 +1198,7 @@ async function handleImageFileInput(file: File): Promise<void> {
   state.aiRawTags = null;
   state.aiElapsedMs = 0;
   state.disabledTags.clear();
+  state.includedOverrides.clear();
   state.currentImageUrl = null;
   state.currentImageDataUrl = dataUrl;
   state.currentImageCaption = file.name || '클립보드 이미지';
@@ -908,11 +1253,13 @@ async function inspectCurrentTab(): Promise<void> {
         state.currentImageUrl = res.booru.previewUrl ?? res.booru.imageUrl ?? null;
         state.compareView = 'booru';
         state.disabledTags.clear();
+        state.includedOverrides.clear();
         showBanner(null);
       }
 
       renderTargetCard();
       renderTagsAndFooter();
+      void ensureActiveTagsClassified();
     } else {
       dom.statusSubtitle.textContent = shortHost
         ? `현재 탭: ${shortHost} (우클릭 또는 스캔)`
@@ -987,6 +1334,7 @@ async function scanActivePageImages(tabId?: number): Promise<void> {
           state.aiRawTags = null;
           state.aiElapsedMs = 0;
           state.disabledTags.clear();
+          state.includedOverrides.clear();
           state.currentImageUrl = item.url;
           state.currentImageDataUrl = item.dataUrl ?? null;
           state.currentImageCaption = item.alt || `Canvas (${item.width}×${item.height})`;
@@ -1070,9 +1418,18 @@ function loadDemoPreviewIfRequested(): boolean {
       { name: 'alice_(blue_archive)', category: 'character', source: 'booru' },
       { name: '1girl', category: 'general', source: 'booru' },
       { name: 'solo', category: 'general', source: 'booru' },
+      { name: 'cat_girl', category: 'general', source: 'booru' },
       { name: 'long_hair', category: 'general', source: 'booru' },
       { name: 'blue_eyes', category: 'general', source: 'booru' },
+      { name: 'halo', category: 'general', source: 'booru' },
+      { name: 'hair_ribbon', category: 'general', source: 'booru' },
       { name: 'school_uniform', category: 'general', source: 'booru' },
+      { name: 'pleated_skirt', category: 'general', source: 'booru' },
+      { name: 'thighhighs', category: 'general', source: 'booru' },
+      { name: 'sword', category: 'general', source: 'booru' },
+      { name: 'standing', category: 'general', source: 'booru' },
+      { name: 'upper_body', category: 'general', source: 'booru' },
+      { name: 'simple_background', category: 'general', source: 'booru' },
       { name: 'highres', category: 'meta', source: 'booru' },
       { name: 'general', category: 'rating', source: 'booru' },
     ],
@@ -1082,11 +1439,36 @@ function loadDemoPreviewIfRequested(): boolean {
     { name: '1girl', category: 'general', confidence: 0.99, source: 'ai' },
     { name: 'solo', category: 'general', confidence: 0.95, source: 'ai' },
     { name: 'long_hair', category: 'general', confidence: 0.91, source: 'ai' },
+    { name: 'school_uniform', category: 'general', confidence: 0.88, source: 'ai' },
     { name: 'looking_at_viewer', category: 'general', confidence: 0.82, source: 'ai' },
     { name: 'smile', category: 'general', confidence: 0.67, source: 'ai' },
     { name: 'halo', category: 'general', confidence: 0.74, source: 'ai' },
     { name: 'general', category: 'rating', confidence: 0.98, source: 'ai' },
   ];
+  state.classifications = Object.assign(createEmptyClassificationMap(), {
+    'artist:mika_pikazo': { primary: 'style/artist', main: 'style' },
+    'copyright:blue_archive': { primary: 'series', main: 'series' },
+    'character:alice_(blue_archive)': { primary: 'subject/character', main: 'subject' },
+    'general:1girl': { primary: 'subject/count', main: 'subject' },
+    'general:solo': { primary: 'subject/count', main: 'subject' },
+    'general:cat_girl': { primary: 'subject/species', main: 'subject' },
+    'general:long_hair': { primary: 'body/hair', main: 'body' },
+    'general:blue_eyes': { primary: 'body/eyes', main: 'body' },
+    'general:halo': { primary: 'body/features', main: 'body' },
+    'general:hair_ribbon': { primary: 'clothes/hair_acc', main: 'clothes' },
+    'general:school_uniform': { primary: 'clothes/onepiece', main: 'clothes' },
+    'general:pleated_skirt': { primary: 'clothes/bottom', main: 'clothes' },
+    'general:thighhighs': { primary: 'clothes/legwear', main: 'clothes' },
+    'general:sword': { primary: 'object/weapon', main: 'object' },
+    'general:standing': { primary: 'action/posture', main: 'action' },
+    'general:upper_body': { primary: 'composition/framing', main: 'composition' },
+    'general:looking_at_viewer': { primary: 'action/gaze', main: 'action' },
+    'general:smile': { primary: 'action/expression', main: 'action' },
+    'general:simple_background': { primary: 'background/bg_type', main: 'background' },
+    'meta:highres': { primary: 'meta/quality', main: 'meta' },
+    'rating:general': { primary: 'meta/rating_tag', main: 'meta' },
+  });
+  state.tagPackAvailable = true;
   state.aiElapsedMs = 142;
   state.aiBackendUsed = 'webgpu';
   state.compareView = 'compare';
@@ -1163,6 +1545,7 @@ function bindEvents(): void {
       state.compareView = (btn.dataset.view as CompareViewMode) || 'booru';
       renderTargetCard();
       renderTagsAndFooter();
+      void ensureActiveTagsClassified();
     });
   }
 
@@ -1172,7 +1555,10 @@ function bindEvents(): void {
     renderTargetCard();
     renderTagsAndFooter();
   });
-  dom.sliderGeneral.addEventListener('change', () => void saveSettings(state.settings));
+  dom.sliderGeneral.addEventListener('change', () => {
+    void saveSettings(state.settings);
+    void ensureActiveTagsClassified();
+  });
 
   dom.sliderCharacter.addEventListener('input', () => {
     state.settings.characterThreshold = Number.parseFloat(dom.sliderCharacter.value);
@@ -1180,8 +1566,38 @@ function bindEvents(): void {
     renderTargetCard();
     renderTagsAndFooter();
   });
-  dom.sliderCharacter.addEventListener('change', () => void saveSettings(state.settings));
+  dom.sliderCharacter.addEventListener('change', () => {
+    void saveSettings(state.settings);
+    void ensureActiveTagsClassified();
+  });
 
+  dom.btnSyntaxNai.addEventListener('click', () => {
+    if (!state.settings.escapeParens) return;
+    state.settings.escapeParens = false;
+    void saveSettings(state.settings);
+    syncPresetControlsUi();
+    renderTagsAndFooter();
+    showToast('출력 문법: NAI (괄호 이스케이프 안 함)');
+  });
+  dom.btnSyntaxLocal.addEventListener('click', () => {
+    if (state.settings.escapeParens) return;
+    state.settings.escapeParens = true;
+    void saveSettings(state.settings);
+    syncPresetControlsUi();
+    renderTagsAndFooter();
+    showToast('출력 문법: 로컬 \\( \\) 이스케이프');
+  });
+  dom.optDesignProps.addEventListener('change', () => {
+    state.settings.includeDesignProps = dom.optDesignProps.checked;
+    void saveSettings(state.settings);
+    syncPresetControlsUi();
+    renderTagsAndFooter();
+    showToast(
+      state.settings.includeDesignProps
+        ? '캐릭터 디자인에 무기·소품 태그를 포함합니다.'
+        : '캐릭터 디자인에서 무기·소품 태그를 제외합니다.',
+    );
+  });
   dom.optComma.addEventListener('change', () => {
     state.settings.separator = dom.optComma.checked ? 'comma' : 'space';
     void saveSettings(state.settings);
@@ -1192,21 +1608,24 @@ function bindEvents(): void {
     void saveSettings(state.settings);
     renderTagsAndFooter();
   });
-  dom.optEscape.addEventListener('change', () => {
-    state.settings.escapeParens = dom.optEscape.checked;
-    void saveSettings(state.settings);
-    renderTagsAndFooter();
-  });
   dom.btnResetToggles.addEventListener('click', () => {
     state.disabledTags.clear();
+    state.includedOverrides.clear();
     renderTagsAndFooter();
-    showToast('해제한 태그를 복원했습니다.');
+    showToast('선택 상태를 프리셋 기본으로 복원했습니다.');
   });
 
   let copyBtnTimer: number | null = null;
   dom.btnCopy.addEventListener('click', async () => {
     const activeTags = getActiveTagList();
-    const text = buildCopyText(activeTags, state.settings, state.disabledTags);
+    const packAvailable =
+      state.tagPackAvailable === true ||
+      (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+    const text = buildCopyText(activeTags, state.settings, state.disabledTags, {
+      classifications: packAvailable ? state.classifications : undefined,
+      packAvailable,
+      includedNames: state.includedOverrides,
+    });
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -1431,12 +1850,14 @@ async function init(): Promise<void> {
   bindEvents();
   updateBackendBadge();
   dom.currentVersionPill.textContent = `v${getInstalledVersion()}`;
-  await refreshPresetAvailability();
 
   if (loadDemoPreviewIfRequested()) {
     dom.updateStatusLine.textContent = `최신 버전을 사용 중입니다 (v${getInstalledVersion()}).`;
+    void refreshPresetAvailability();
     return;
   }
+
+  await refreshPresetAvailability();
 
   // 비차단 백그라운드 업데이트 확인 (12시간 캐시)
   void runUpdateCheck(false);

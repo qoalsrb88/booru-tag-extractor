@@ -455,11 +455,97 @@ body {
   font-weight: 600;
 }
 
-/* 카테고리 필터 & 포맷 바 */
+/* 추출 프리셋 & 문법 바 */
 .controls-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.preset-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.preset-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 6px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.preset-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.preset-btn.is-active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #eff6ff;
+}
+
+.syntax-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.syntax-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.syntax-btn:hover {
+  color: var(--text);
+}
+
+.syntax-btn.is-active {
+  background: var(--surface-2);
+  color: #bfdbfe;
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.4);
+}
+
+.toggle-chip-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11px;
+  font-weight: 600;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.toggle-chip-pill.is-checked {
+  border-color: rgba(249, 115, 22, 0.55);
+  background: rgba(249, 115, 22, 0.14);
+  color: #fed7aa;
+}
+
+.advanced-format-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .category-filters {
@@ -593,6 +679,65 @@ body {
 .tag-chip.is-disabled {
   opacity: 0.36;
   text-decoration: line-through;
+}
+
+.tag-chip.is-override {
+  border-style: dashed;
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+.tag-chip.is-excluded {
+  opacity: 0.58;
+}
+
+.tag-chip.is-excluded:hover {
+  opacity: 0.95;
+}
+
+.excluded-details {
+  margin-top: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(15, 23, 42, 0.45);
+  padding: 6px 8px;
+}
+
+.excluded-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.excluded-summary::-webkit-details-marker {
+  display: none;
+}
+
+.excluded-summary::before {
+  content: '▸';
+  font-size: 10px;
+  transition: transform 0.14s ease;
+}
+
+.excluded-details[open] > .excluded-summary::before {
+  transform: rotate(90deg);
+}
+
+.excluded-details[open] > .excluded-summary {
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.excluded-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-muted);
 }
 
 .tag-chip[data-cat='artist'] {

@@ -8,6 +8,47 @@ export type TagCategory =
 
 export type TagOrigin = 'booru' | 'ai' | 'both';
 
+export type ExtractionPresetId =
+  | 'character-design'
+  | 'full-scene'
+  | 'pose-composition'
+  | 'raw-all';
+
+export type SemanticMainCategory =
+  | 'subject'
+  | 'body'
+  | 'clothes'
+  | 'object'
+  | 'composition'
+  | 'action'
+  | 'effect'
+  | 'background'
+  | 'style'
+  | 'series'
+  | 'meta'
+  | 'text'
+  | 'etc'
+  | 'unknown';
+
+export interface TagSemanticInfo {
+  /** TagOrganizer primary 분류 (예: body/hair, clothes/top, subject/species, etc, unknown) */
+  primary: string;
+  /** 대분류 ID */
+  main: SemanticMainCategory;
+  /** TagOrganizer guess 규칙으로 추정되었는지 여부 */
+  guessed?: boolean;
+}
+
+/** normalizeTagName(tag.name) -> TagSemanticInfo 매핑 */
+export type TagClassificationMap = Record<string, TagSemanticInfo>;
+
+export interface ExtractionPresetMeta {
+  id: ExtractionPresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
 export interface TagItem {
   /** 정규화된 태그 이름 (밑줄 구분, 소문자 기반) */
   name: string;
@@ -84,8 +125,15 @@ export interface SelectedTagEntry {
 }
 
 export interface FormatSettings {
+  /** 설정 스키마 버전 (v1 -> v2 마이그레이션 판별용) */
+  settingsVersion: number;
+  /** 태그 추출 프리셋 */
+  extractionPreset: ExtractionPresetId;
+  /** '캐릭터 디자인' 프리셋에서 무기·소품(object/weapon, object/prop) 추가 포함 여부 */
+  includeDesignProps: boolean;
   separator: 'comma' | 'space';
   replaceUnderscores: boolean;
+  /** 괄호 이스케이프: false = NAI 기본, true = 로컬(SDXL/ILXL/Anima 등) */
   escapeParens: boolean;
   generalThreshold: number;
   characterThreshold: number;

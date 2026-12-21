@@ -1,7 +1,18 @@
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../shared/constants';
+import type { ClassifyTagsResponse, RuntimeMessage } from '../shared/messages';
+import {
+  createEmptyClassificationMap,
+  getPresetLabel,
+  hasClassification,
+} from '../shared/presets';
 import { loadSettings, mergeSettings } from '../shared/storage';
-import { buildCopyText, filterTagsForCopy } from '../shared/tag-format';
-import type { BooruSiteId, FormatSettings, TagItem } from '../shared/types';
+import { buildCopyText, filterTagsForCopy, normalizeTagName } from '../shared/tag-format';
+import type {
+  BooruSiteId,
+  FormatSettings,
+  TagClassificationMap,
+  TagItem,
+} from '../shared/types';
 import {
   detectBooruSite,
   extractFallbackTagsFromThumb,
@@ -29,6 +40,10 @@ const ICON_ERROR_PATH =
 
 type ButtonState = 'idle' | 'busy' | 'done' | 'error';
 
+export type QuickCopyClassifyResult =
+  | TagClassificationMap
+  | { packLoaded: boolean; classifications: TagClassificationMap };
+
 export interface BooruQuickCopyOptions {
   doc?: Document;
   url?: string;
@@ -36,6 +51,8 @@ export interface BooruQuickCopyOptions {
   copyTextFn?: (text: string) => Promise<void>;
   showToast?: (text: string) => void;
   loadSettingsFn?: () => Promise<FormatSettings>;
+  /** TagOrganizer 시맨틱 분류 요청 함수 (기본: Service Worker CLASSIFY_TAGS 메시지) */
+  classifyTagsFn?: (tags: readonly TagItem[]) => Promise<QuickCopyClassifyResult>;
   /** 테스트에서 rAF 대기 없이 즉시 DOM 주입할 때 사용 */
   syncBatch?: boolean;
 }
@@ -47,6 +64,49 @@ export interface BooruQuickCopyController {
 }
 
 const EMPTY_DISABLED_SET: ReadonlySet<string> = new Set<string>();
+
+async function defaultClassifyTagsViaSw(
+  tags: readonly TagItem[],
+): Promise<QuickCopyClassifyResult> {
+  if (tags.length === 0) return { packLoaded: true, classifications: {} };
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return { packLoaded: false, classifications: {} };
+  }
+  const res = (await chrome.runtime.sendMessage({
+    type: 'CLASSIFY_TAGS',
+    tags: tags.map((t) => ({ name: t.name, category: t.category })),
+  } satisfies RuntimeMessage)) as ClassifyTagsResponse | undefined;
+  if (!res?.ok) {
+    throw new Error(res?.error || '태그 분류 응답을 받지 못했습니다.');
+  }
+  return {
+    packLoaded: Boolean(res.packLoaded),
+    classifications: res.classifications ?? {},
+  };
+}
+
+function normalizeClassifyResult(raw: QuickCopyClassifyResult): {
+  packLoaded: boolean;
+  classifications: TagClassificationMap;
+} {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    Object.prototype.hasOwnProperty.call(raw, 'packLoaded') &&
+    typeof (raw as { packLoaded?: unknown }).packLoaded === 'boolean'
+  ) {
+    const typed = raw as { packLoaded: boolean; classifications?: TagClassificationMap };
+    return {
+      packLoaded: typed.packLoaded,
+      classifications: typed.classifications ?? {},
+    };
+  }
+  const map = (raw ?? {}) as TagClassificationMap;
+  return {
+    packLoaded: Object.keys(map).length > 0,
+    classifications: map,
+  };
+}
 
 function createSvgIcon(doc: Document, pathData: string): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg');
@@ -333,6 +393,7 @@ export function initBooruQuickCopy(
     options.copyTextFn ?? ((text: string) => defaultWriteTextToClipboard(text, doc));
   const showToast = options.showToast ?? (() => {});
   const loadSettingsFn = options.loadSettingsFn ?? loadSettings;
+  const classifyTagsFn = options.classifyTagsFn ?? defaultClassifyTagsViaSw;
 
   let settings: FormatSettings = structuredClone(DEFAULT_SETTINGS);
   let enabled = settings.showPageQuickCopy;
@@ -341,6 +402,78 @@ export function initBooruQuickCopy(
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   const buttonResetTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
   const postTagsCache = new Map<string, TagItem[]>();
+  const tagClassifications = createEmptyClassificationMap();
+  let hasClassifications = false;
+  let packUnavailable = false;
+  let pendingPostPrefetch: Promise<void> | null = null;
+
+  function hasMissingClassifications(tags: readonly TagItem[]): boolean {
+    if (settings.extractionPreset === 'raw-all' || packUnavailable) return false;
+    for (const t of tags) {
+      const norm = normalizeTagName(t.name);
+      if (norm && !hasClassification(tagClassifications, t.category, norm)) return true;
+    }
+    return false;
+  }
+
+  async function ensureClassified(tags: readonly TagItem[]): Promise<void> {
+    if (settings.extractionPreset === 'raw-all' || packUnavailable || tags.length === 0) return;
+    const missing: TagItem[] = [];
+    const seen = new Set<string>();
+    for (const t of tags) {
+      const norm = normalizeTagName(t.name);
+      if (!norm) continue;
+      const dedupeKey = `${t.category}:${norm}`;
+      if (seen.has(dedupeKey) || hasClassification(tagClassifications, t.category, norm)) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      missing.push(t);
+    }
+    if (missing.length === 0) return;
+
+    const { packLoaded, classifications: mapped } = normalizeClassifyResult(
+      await classifyTagsFn(missing),
+    );
+    if (!packLoaded) {
+      packUnavailable = true;
+      return;
+    }
+    const keys = Object.keys(mapped);
+    if (keys.length > 0) {
+      for (const k of keys) {
+        tagClassifications[k] = mapped[k];
+      }
+      hasClassifications = true;
+    }
+  }
+
+  function prefetchPostClassifications(): void {
+    if (destroyed || !enabled || settings.extractionPreset === 'raw-all') return;
+    const currentUrl = getCurrentUrl();
+    if (!isBooruPostUrl(currentUrl)) return;
+    const parsed = parseBooruDocument(doc, currentUrl);
+    if (!parsed || parsed.tags.length === 0) return;
+    if (!hasMissingClassifications(parsed.tags)) return;
+
+    const job = ensureClassified(parsed.tags)
+      .catch(() => {
+        // 프리패치 실패 시 클릭 시점 안전 폴백 유지
+      })
+      .finally(() => {
+        if (pendingPostPrefetch === job) {
+          pendingPostPrefetch = null;
+        }
+      });
+    pendingPostPrefetch = job;
+  }
+
+  function updateInjectedButtonTitles(): void {
+    const presetLabel = getPresetLabel(settings.extractionPreset);
+    doc.querySelectorAll<HTMLButtonElement>(`[${POST_BTN_ATTR}="1"]`).forEach((btn) => {
+      btn.title = `현재 포스트 태그 즉시 복사 · ${presetLabel} (Booru Tag Extractor)`;
+    });
+  }
 
   function cacheTags(postUrl: string, tags: TagItem[]): void {
     if (tags.length === 0) return;
@@ -424,13 +557,21 @@ export function initBooruQuickCopy(
     defaultLabel: string,
     contextLabel: string,
   ): Promise<void> {
-    const filtered = filterTagsForCopy(tags, settings, EMPTY_DISABLED_SET);
-    const copyText = buildCopyText(tags, settings, EMPTY_DISABLED_SET);
+    const filterOpts = hasClassifications
+      ? { classifications: tagClassifications, packAvailable: true }
+      : { packAvailable: false };
+    const filtered = filterTagsForCopy(tags, settings, EMPTY_DISABLED_SET, filterOpts);
+    const copyText = buildCopyText(tags, settings, EMPTY_DISABLED_SET, filterOpts);
+    const basePresetLabel = getPresetLabel(settings.extractionPreset);
+    const presetLabel =
+      settings.extractionPreset !== 'raw-all' && !hasClassifications
+        ? `${basePresetLabel} (폴백)`
+        : basePresetLabel;
 
     if (!copyText || filtered.length === 0) {
       setButtonVisual(doc, btn, 'error', '태그 0개');
       scheduleButtonReset(btn, 1800, defaultLabel);
-      showToast('현재 카테고리·블랙리스트 설정으로 복사할 태그가 없습니다.');
+      showToast(`'${presetLabel}' 프리셋·블랙리스트 설정으로 복사할 태그가 없습니다.`);
       return;
     }
 
@@ -440,7 +581,9 @@ export function initBooruQuickCopy(
       await writePromise;
       setButtonVisual(doc, btn, 'done', `복사됨 (${filtered.length})`);
       scheduleButtonReset(btn, 1800, defaultLabel);
-      showToast(`${filtered.length}개 태그 복사됨${contextLabel ? ` (${contextLabel})` : ''}`);
+      showToast(
+        `${filtered.length}개 태그 복사됨 · ${presetLabel}${contextLabel ? ` (${contextLabel})` : ''}`,
+      );
     } catch (err) {
       setButtonVisual(doc, btn, 'error', '다시 클릭');
       scheduleButtonReset(btn, 2200, defaultLabel);
@@ -453,12 +596,13 @@ export function initBooruQuickCopy(
 
   function createPostCopyButton(theme: 'light' | 'dark'): HTMLButtonElement {
     const defaultLabel = '태그 복사';
+    const presetLabel = getPresetLabel(settings.extractionPreset);
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'bte-post-btn';
     btn.dataset.bteTheme = theme;
     btn.setAttribute(POST_BTN_ATTR, '1');
-    btn.title = '현재 포스트 태그 즉시 복사 (Booru Tag Extractor 설정 반영)';
+    btn.title = `현재 포스트 태그 즉시 복사 · ${presetLabel} (Booru Tag Extractor)`;
     btn.setAttribute('aria-label', '현재 포스트 태그 즉시 복사');
     setButtonVisual(doc, btn, 'idle', defaultLabel);
 
@@ -475,13 +619,34 @@ export function initBooruQuickCopy(
         return;
       }
 
-      // 포스트 상세 페이지는 DOM이 이미 준비되어 있으므로 await 없이 동기 틱에서 클립보드 복사 시작
-      void copyTagsList(
-        btn,
-        parsed.tags,
-        defaultLabel,
-        parsed.postId ? `#${parsed.postId}` : '',
-      );
+      const ctxLabel = parsed.postId ? `#${parsed.postId}` : '';
+
+      // 프리패치가 이미 완료되고 미분류 태그가 없거나 raw-all이면 await 없이 동기 틱에서 즉시 클립보드 복사 시작
+      if (
+        settings.extractionPreset === 'raw-all' ||
+        packUnavailable ||
+        (!pendingPostPrefetch && !hasMissingClassifications(parsed.tags))
+      ) {
+        void copyTagsList(btn, parsed.tags, defaultLabel, ctxLabel);
+        return;
+      }
+
+      setButtonVisual(doc, btn, 'busy', '분류 중…');
+      void (async () => {
+        try {
+          await pendingPostPrefetch;
+          await ensureClassified(parsed.tags);
+          await copyTagsList(btn, parsed.tags, defaultLabel, ctxLabel);
+        } catch (err) {
+          setButtonVisual(doc, btn, 'error', '복사 실패');
+          scheduleButtonReset(btn, 2200, defaultLabel);
+          showToast(
+            isExtensionContextInvalidated(err)
+              ? '확장이 다시 로드됐습니다. 페이지를 새로고침해 주세요.'
+              : '태그 분류 중 오류가 발생했습니다.',
+          );
+        }
+      })();
     });
 
     return btn;
@@ -505,34 +670,27 @@ export function initBooruQuickCopy(
       ev.stopPropagation();
       if (btn.dataset.state === 'busy') return;
 
-      // 캐시가 이미 있으면 동기 틱에서 즉시 복사
+      const ctxLabel = target.postId ? `#${target.postId}` : '';
+
+      // 태그와 분류가 모두 캐시되어 있으면 동기 틱에서 즉시 복사
       const cached = postTagsCache.get(target.postUrl);
-      if (cached && cached.length > 0) {
-        void copyTagsList(
-          btn,
-          cached,
-          defaultLabel,
-          target.postId ? `#${target.postId}` : '',
-        );
+      if (cached && cached.length > 0 && !hasMissingClassifications(cached)) {
+        void copyTagsList(btn, cached, defaultLabel, ctxLabel);
         return;
       }
 
       setButtonVisual(doc, btn, 'busy', '추출 중…');
       void (async () => {
         try {
-          const { tags } = await resolveThumbTags(target);
+          const tags = cached && cached.length > 0 ? cached : (await resolveThumbTags(target)).tags;
           if (tags.length === 0) {
             setButtonVisual(doc, btn, 'error', '태그 없음');
             scheduleButtonReset(btn, 1800, defaultLabel);
             showToast('해당 포스트에서 태그를 찾지 못했습니다.');
             return;
           }
-          await copyTagsList(
-            btn,
-            tags,
-            defaultLabel,
-            target.postId ? `#${target.postId}` : '',
-          );
+          await ensureClassified(tags);
+          await copyTagsList(btn, tags, defaultLabel, ctxLabel);
         } catch (err) {
           setButtonVisual(doc, btn, 'error', '복사 실패');
           scheduleButtonReset(btn, 2200, defaultLabel);
@@ -634,6 +792,7 @@ export function initBooruQuickCopy(
     ensureScopedStyle(doc);
     const theme = detectPageTheme(doc);
     ensurePostButton(theme);
+    prefetchPostClassifications();
     const currentUrl = getCurrentUrl();
     const cards = findBooruThumbCards(doc, site, currentUrl);
     injectCardTargets(cards, theme);
@@ -703,8 +862,11 @@ export function initBooruQuickCopy(
     const next = mergeSettings(change.newValue as Partial<FormatSettings> | undefined);
     const prevEnabled = enabled;
     settings = next;
+    updateInjectedButtonTitles();
     if (next.showPageQuickCopy !== prevEnabled) {
       setEnabled(next.showPageQuickCopy);
+    } else if (enabled) {
+      prefetchPostClassifications();
     }
   };
 

@@ -11,7 +11,8 @@
   1. `models/<프리셋ID>/` 동봉 파일 자동 감지 (완전 오프라인 포터블)
   2. 공식 `SmilingWolf` Hugging Face 레포 원클릭 스트리밍 다운로드 + 브라우저 **OPFS 영구 캐시** (`wd-swinv2-tagger-v3`, `wd-vit-tagger-v3`, `wd-convnext-tagger-v3`)
   3. 로컬 `.onnx` + `selected_tags.csv` 직접 불러오기 (+ 전처리 프로필 선택)
-- **프롬프트 실전 편집·복사:** 중앙 배치된 **드래그 높이 조절(64~420px, 저장 유지) 프롬프트 출력창 & 복사 버튼**, 카테고리 색상 칩 개별 클릭 토글, General/Character 임계값 실시간 슬라이더(재추론 0), 쉼표/공백 구분, 밑줄→공백 변환(카오모지 보호), 괄호 이스케이프 `\( \)`, 카테고리 필터, 영구 블랙리스트
+- **TagOrganizer 기반 시맨틱 추출 프리셋 4종 & 의미 정렬:** 기본 프리셋 **`캐릭터 디자인`**(외형·의상·종족만 추출, `+ 소품·무기` 보조 토글 지원), **`씬 전체`**(메타·그림체·캐릭터 제외), **`포즈 · 구도`**, **`전체 원본`**을 지원하며 시맨틱 프리셋에서는 `TagOrganizer` 의미 순서로 자동 정렬합니다. 제외된 태그는 하단 접이식 목록에서 클릭해 예외 포함할 수 있습니다.
+- **프롬프트 실전 편집·복사:** 중앙 배치된 **드래그 높이 조절(64~420px, 저장 유지) 프롬프트 출력창 & 복사 버튼**, **NAI 기본 문법(괄호 이스케이프 안 함) ↔ 로컬(`\( \)`, SDXL/ILXL/Anima 등)** 즉시 전환, 칩 개별 클릭 토글, General/Character 임계값 실시간 슬라이더(재추론 0), 고급 포맷 설정(쉼표·밑줄→공백, 카오모지 보호), 영구 블랙리스트
 - **1클릭 업데이트 알림 & Windows 업데이터:** 사이드 패널에서 GitHub Releases 최신 버전을 자동 감지해 알림 배지를 표시하며, 배포 폴더의 `업데이트.bat` 더블클릭으로 `models/` 폴더를 보존한 채 SHA-256 무결성 검증 후 안전하게 최신 버전으로 갱신합니다.
 
 ## 지인 / 일반 사용자 포터블 설치 및 업데이트 방법
@@ -24,8 +25,9 @@
 ## 개발자 빌드 및 릴리스 패키징
 
 ```powershell
-# 의존성 설치 및 검증 (Windows PowerShell에서는 npm.cmd 사용)
+# 의존성 설치 및 TagOrganizer 분류 팩 동기화 (Windows PowerShell에서는 npm.cmd 사용)
 npm.cmd install
+npm.cmd run sync:tagorg
 npm.cmd run typecheck
 npm.cmd test
 npm.cmd run build
@@ -33,6 +35,12 @@ npm.cmd run build
 # 배포용 릴리스 ZIP + latest.json + .sha256 패키징 (release/ 생성)
 npm.cmd run release:pack -- --notes "릴리스 요약 문구"
 ```
+
+## 태그 분류 엔진 출처 및 라이선스
+
+- 시맨틱 태그 분류 코어(`src/vendor/tagorg-core.js`)와 릴리스 동봉 태그 팩(`data/tagpack.json.gz`)은 [TagOrganizer-Public](https://github.com/qoalsrb88/TagOrganizer-Public) (MIT 라이선스)에서 단방향 동기화(`npm.cmd run sync:tagorg`)합니다.
+- 원본 태그 목록 출처는 [DraconicDragon/dbr-e621-lists-archive](https://github.com/DraconicDragon/dbr-e621-lists-archive) (Unlicense)이며, 외부 유래 태그·별칭에는 각 출처의 조건이 적용됩니다.
+- Git 저장소 비대화를 막기 위해 `public/data/tagpack.json.gz`는 `.gitignore` 처리되어 있으며, 지인 배포용 GitHub Releases ZIP에는 자동 포함됩니다.
 
 ## 완전 오프라인 모델 동봉 및 FP16 경량화 (선택)
 

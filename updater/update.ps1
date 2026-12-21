@@ -21,7 +21,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $ExpectedExtName = 'Booru Tag Extractor'
 $AllowedDownloadBase = 'https://github.com/qoalsrb88/booru-tag-extractor/releases/download/'
-$KnownRuntimeDirs = @('ai', 'assets', 'background', 'chunks', 'content', 'icons', 'ort', 'sidepanel')
+$KnownRuntimeDirs = @('ai', 'assets', 'background', 'chunks', 'content', 'data', 'icons', 'ort', 'sidepanel')
 
 function Parse-SemVer {
   param([string]$Raw)

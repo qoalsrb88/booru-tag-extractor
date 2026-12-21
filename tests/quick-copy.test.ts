@@ -157,6 +157,8 @@ describe('사이드 패널 높이 설정 및 Booru 퀵 복사 파서/주입기',
       syncBatch: true,
       loadSettingsFn: async () => ({
         ...structuredClone(DEFAULT_SETTINGS),
+        extractionPreset: 'raw-all',
+        escapeParens: true,
         blacklist: ['banned_tag'],
       }),
       copyTextFn: async (text) => {
@@ -183,7 +185,7 @@ describe('사이드 패널 높이 설정 및 Booru 퀵 복사 파서/주입기',
       'wakatsuma bbps4, tono hanna, 1girl, e.g.o \\(project moon\\)',
     ]);
     expect((btns[0] as HTMLButtonElement).dataset.state).toBe('done');
-    expect(toasts[0]).toContain('4개 태그 복사됨');
+    expect(toasts[0]).toContain('4개 태그 복사됨 · 전체 원본');
 
     // 비활성화 시 DOM에서 깔끔히 제거됨
     ctrl!.setEnabled(false);
@@ -228,7 +230,10 @@ describe('사이드 패널 높이 설정 및 Booru 퀵 복사 파서/주입기',
       url: 'https://danbooru.donmai.us/posts?tags=1girl',
       syncBatch: true,
       fetchFn: fetchMock as unknown as typeof fetch,
-      loadSettingsFn: async () => structuredClone(DEFAULT_SETTINGS),
+      loadSettingsFn: async () => ({
+        ...structuredClone(DEFAULT_SETTINGS),
+        extractionPreset: 'raw-all',
+      }),
       copyTextFn: async (text) => {
         copied.push(text);
       },

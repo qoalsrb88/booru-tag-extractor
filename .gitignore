@@ -5,6 +5,7 @@ release/
 *.onnx
 public/models/**/*.csv
 public/models/**/*.onnx
+public/data/tagpack.json.gz
 
 # 로컬 작업·에이전트 임시 폴더
 /.local/
