@@ -141,6 +141,8 @@ const state = {
   vlmTestAbort: null as AbortController | null,
   vlmModelsSeq: 0,
   vlmTestSeq: 0,
+  /** 현재 배너가 VLM 거절 폴백 경고인지 구분해 무관한 경고를 덮어지우지 않음 */
+  hasVlmRefusalBanner: false,
   activeTab: 'tags' as ActiveTabName,
   currentWindowId: undefined as number | undefined,
   booruResult: null as BooruExtractResult | null,
@@ -343,6 +345,7 @@ function showBanner(
   text = '',
   action?: { label: string; onClick: () => void },
 ): void {
+  state.hasVlmRefusalBanner = false;
   dom.banner.replaceChildren();
   if (!type || !text) {
     dom.banner.className = 'banner is-hidden';
@@ -1465,6 +1468,7 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
               }),
           },
         );
+        state.hasVlmRefusalBanner = true;
       } else if (isCurrentLocal) {
         showBanner(
           'warn',
@@ -1474,6 +1478,7 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
             onClick: () => openVlmSettingsSection(),
           },
         );
+        state.hasVlmRefusalBanner = true;
       } else {
         showBanner(
           'warn',
@@ -1483,6 +1488,7 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
             onClick: () => openVlmSettingsSection(),
           },
         );
+        state.hasVlmRefusalBanner = true;
       }
       return;
     }
@@ -2552,8 +2558,8 @@ function bindEvents(): void {
     state.vlmSecrets = saved.secrets;
     delete state.vlmDraftProfiles[activeId];
     delete state.vlmDraftSecrets[activeId];
-    // 이전 로컬 폴백 배너가 남아 원격 변경 주소를 오호출하지 않도록 배너를 정리한다.
-    if (dom.banner.classList.contains('warn')) {
+    // 이전 VLM 거절 폴백 배너만 정확히 정리해 원격 변경 주소를 오호출하지 않도록 한다.
+    if (state.hasVlmRefusalBanner) {
       showBanner(null);
     }
 
@@ -2697,15 +2703,26 @@ function bindEvents(): void {
     void patchVlmPreferences({ customInstruction: state.vlmSettings.customInstruction });
   });
 
-  // 다른 창에서 VLM 설정/시크릿이 변경된 경우 현재 창 상태와 UI를 동기화
+  // 다른 창에서 VLM 설정/시크릿이 변경된 경우 현재 창의 활성 폼 프로바이더는 유지하며 상태·옵션 DOM을 안전하게 동기화
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
       let changed = false;
       if (changes[STORAGE_KEYS.VLM_SETTINGS]) {
-        state.vlmSettings = mergeVlmSettings(
+        const currentActive = state.vlmSettings.activeProvider;
+        const incoming = mergeVlmSettings(
           changes[STORAGE_KEYS.VLM_SETTINGS].newValue as Partial<VlmSettings> | undefined,
         );
+        state.vlmSettings = {
+          ...incoming,
+          activeProvider: currentActive,
+        };
+        dom.selectVlmStyle.value = state.vlmSettings.style;
+        dom.selectVlmDepth.value = state.vlmSettings.depth;
+        dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
+        if (document.activeElement !== dom.textareaVlmCustom) {
+          dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
+        }
         changed = true;
       }
       if (changes[STORAGE_KEYS.VLM_SECRETS]) {

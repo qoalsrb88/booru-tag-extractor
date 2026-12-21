@@ -179,13 +179,21 @@ describe('VLM 프롬프트 빌더 및 응답 파서', () => {
       text: 'pleated wool skirt with brass clasp',
     });
 
-    // 정상 JSON 내부에 민감 단어가 포함되어도 refusal로 오판하지 않는다
+    // 정상 JSON 내부에 refusal:"none"이나 민감 단어가 포함되어도 refusal로 오판하지 않는다
     const jsonWithSensitiveWord = JSON.stringify({
+      refusal: 'none',
       details: [{ category: 'style', text: 'dramatic chiaroscuro lighting avoiding sexually explicit framing' }],
     });
     expect(
       parseVlmDetailsResponse(jsonWithSensitiveWord, { style: 'phrases' }).items,
     ).toHaveLength(1);
+
+    // 평문 거절(content policy / sexually explicit 안내)은 refusal로 분류한다
+    expect(() =>
+      parseVlmDetailsResponse('This image contains sexually explicit content and violates content policy.', {
+        style: 'phrases',
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'refusal' }));
 
     expect(() =>
       parseVlmDetailsResponse("I'm sorry, I cannot assist with describing this image.", {

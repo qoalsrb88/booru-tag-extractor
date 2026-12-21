@@ -241,6 +241,17 @@ function normalizeForComparison(text: string): string {
     .replace(/\s+/g, ' ');
 }
 
+const BROAD_PLAIN_REFUSAL_PATTERNS: readonly RegExp[] = [
+  ...REFUSAL_PATTERNS,
+  /\b(content\s+policy|safety\s+guidelines|sexually\s+explicit)\b/i,
+];
+
+function isLikelyPlainTextRefusal(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 600) return false;
+  return BROAD_PLAIN_REFUSAL_PATTERNS.some((re) => re.test(trimmed));
+}
+
 export function isLikelyRefusalText(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 600) return false;
@@ -326,10 +337,11 @@ export function parseVlmDetailsResponse(
   if (parsed !== null) {
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
       const rec = parsed as Record<string, unknown>;
+      const refusalStr = typeof rec.refusal === 'string' ? rec.refusal.trim() : '';
       const explicitRefusal =
-        typeof rec.refusal === 'string'
-          ? rec.refusal
-          : typeof rec.error === 'string' && isLikelyRefusalText(rec.error)
+        refusalStr && !/^(none|null|false|n\/a)$/i.test(refusalStr) && isLikelyPlainTextRefusal(refusalStr)
+          ? refusalStr
+          : typeof rec.error === 'string' && isLikelyPlainTextRefusal(rec.error)
             ? rec.error
             : '';
       if (explicitRefusal) {
@@ -400,7 +412,7 @@ export function parseVlmDetailsResponse(
       );
     }
   } else {
-    if (isLikelyRefusalText(trimmed)) {
+    if (isLikelyPlainTextRefusal(trimmed)) {
       throw new VlmError(
         'refusal',
         '모델이 안전 정책으로 이 이미지 분석을 거절했습니다.',

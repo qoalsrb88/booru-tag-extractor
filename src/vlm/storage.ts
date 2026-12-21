@@ -124,12 +124,25 @@ export async function loadVlmSettings(): Promise<VlmSettings> {
   return mergeVlmSettings(result[STORAGE_KEYS.VLM_SETTINGS] as Partial<VlmSettings> | undefined);
 }
 
+let vlmWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueVlmWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = vlmWriteChain.then(task, task);
+  vlmWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export async function saveVlmSettings(settings: VlmSettings): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
   const sanitized = mergeVlmSettings(settings);
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.VLM_SETTINGS]: sanitized,
-  });
+  await enqueueVlmWrite(() =>
+    chrome.storage.local.set({
+      [STORAGE_KEYS.VLM_SETTINGS]: sanitized,
+    }),
+  );
 }
 
 export async function loadVlmSecrets(): Promise<VlmSecrets> {
@@ -143,9 +156,11 @@ export async function loadVlmSecrets(): Promise<VlmSecrets> {
 export async function saveVlmSecrets(secrets: VlmSecrets): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
   const sanitized = mergeVlmSecrets(secrets);
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.VLM_SECRETS]: sanitized,
-  });
+  await enqueueVlmWrite(() =>
+    chrome.storage.local.set({
+      [STORAGE_KEYS.VLM_SECRETS]: sanitized,
+    }),
+  );
 }
 
 /** VLM 일반 설정과 API 키를 단일 chrome.storage.local.set 호출로 원자 저장한다. */
@@ -154,15 +169,19 @@ export async function saveVlmSettingsAndSecrets(
   secrets: VlmSecrets,
 ): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
-  await chrome.storage.local.set({
-    [STORAGE_KEYS.VLM_SETTINGS]: mergeVlmSettings(settings),
-    [STORAGE_KEYS.VLM_SECRETS]: mergeVlmSecrets(secrets),
-  });
+  const sanitizedSettings = mergeVlmSettings(settings);
+  const sanitizedSecrets = mergeVlmSecrets(secrets);
+  await enqueueVlmWrite(() =>
+    chrome.storage.local.set({
+      [STORAGE_KEYS.VLM_SETTINGS]: sanitizedSettings,
+      [STORAGE_KEYS.VLM_SECRETS]: sanitizedSecrets,
+    }),
+  );
 }
 
 /**
  * 다중 창 환경에서 다른 창이 변경한 profiles/secrets를 덮어쓰지 않도록
- * 최신 저장값을 다시 읽어 일반 옵션 필드만 부분 병합해 저장한다.
+ * 최신 저장값을 다시 읽어 일반 옵션 필드만 직렬 병합해 저장한다.
  */
 export async function patchVlmPreferences(
   patch: Partial<
@@ -172,18 +191,24 @@ export async function patchVlmPreferences(
     >
   >,
 ): Promise<VlmSettings> {
-  const latest = await loadVlmSettings();
-  const next = mergeVlmSettings({
-    ...latest,
-    ...patch,
-    profiles: latest.profiles,
+  return enqueueVlmWrite(async () => {
+    const latest = await loadVlmSettings();
+    const next = mergeVlmSettings({
+      ...latest,
+      ...patch,
+      profiles: latest.profiles,
+    });
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({
+        [STORAGE_KEYS.VLM_SETTINGS]: next,
+      });
+    }
+    return next;
   });
-  await saveVlmSettings(next);
-  return next;
 }
 
 /**
- * 특정 프로바이더 1건의 URL·모델·API 키와 추가 지시문만 최신 저장값에 병합해
+ * 특정 프로바이더 1건의 URL·모델·API 키와 추가 지시문만 최신 저장값에 직렬 병합해
  * 단일 chrome.storage.local.set() 호출로 원자 저장한다.
  */
 export async function saveVlmProviderAtomic(params: {
@@ -192,33 +217,41 @@ export async function saveVlmProviderAtomic(params: {
   apiKey?: string;
   customInstruction?: string;
 }): Promise<{ settings: VlmSettings; secrets: VlmSecrets }> {
-  const [latestSettings, latestSecrets] = await Promise.all([
-    loadVlmSettings(),
-    loadVlmSecrets(),
-  ]);
-  const nextSettings = mergeVlmSettings({
-    ...latestSettings,
-    activeProvider: params.providerId,
-    ...(params.customInstruction !== undefined
-      ? { customInstruction: params.customInstruction }
-      : {}),
-    profiles: {
-      ...latestSettings.profiles,
-      [params.providerId]: {
-        baseUrl: params.profile.baseUrl.trim(),
-        model: params.profile.model.trim(),
+  return enqueueVlmWrite(async () => {
+    const [latestSettings, latestSecrets] = await Promise.all([
+      loadVlmSettings(),
+      loadVlmSecrets(),
+    ]);
+    const nextSettings = mergeVlmSettings({
+      ...latestSettings,
+      activeProvider: params.providerId,
+      ...(params.customInstruction !== undefined
+        ? { customInstruction: params.customInstruction }
+        : {}),
+      profiles: {
+        ...latestSettings.profiles,
+        [params.providerId]: {
+          baseUrl: params.profile.baseUrl.trim(),
+          model: params.profile.model.trim(),
+        },
       },
-    },
+    });
+    const nextSecrets: VlmSecrets = { ...latestSecrets };
+    const trimmedKey = (params.apiKey ?? '').trim();
+    if (trimmedKey) {
+      nextSecrets[params.providerId] = trimmedKey;
+    } else {
+      delete nextSecrets[params.providerId];
+    }
+    const sanitizedSecrets = mergeVlmSecrets(nextSecrets);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({
+        [STORAGE_KEYS.VLM_SETTINGS]: nextSettings,
+        [STORAGE_KEYS.VLM_SECRETS]: sanitizedSecrets,
+      });
+    }
+    return { settings: nextSettings, secrets: sanitizedSecrets };
   });
-  const nextSecrets: VlmSecrets = { ...latestSecrets };
-  const trimmedKey = (params.apiKey ?? '').trim();
-  if (trimmedKey) {
-    nextSecrets[params.providerId] = trimmedKey;
-  } else {
-    delete nextSecrets[params.providerId];
-  }
-  await saveVlmSettingsAndSecrets(nextSettings, nextSecrets);
-  return { settings: nextSettings, secrets: mergeVlmSecrets(nextSecrets) };
 }
 
 export function isProviderConfigured(
