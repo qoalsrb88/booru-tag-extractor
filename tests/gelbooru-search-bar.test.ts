@@ -146,6 +146,17 @@ describe('Gelbooru 쿼리 파서 · 직렬화 순수 로직', () => {
     expect(serializeGelbooruQuery(official)).toBe('1girl ai-generated');
   });
 
+  it('단일 커스텀 sort/score 및 Object.prototype 상속 키(constructor 등) 일반 태그를 손실 없이 보존한다', () => {
+    const singleCustom = parseGelbooruQuery('solo constructor toString sort:user:asc score:10..80');
+    expect(singleCustom.baseTokens).toEqual(['solo', 'constructor', 'toString']);
+    expect(singleCustom.customSorts).toEqual(['sort:user:asc']);
+    expect(singleCustom.customScores).toEqual(['score:10..80']);
+    const next = toggleQuickTagFilter(singleCustom, 'highres', 'cycle');
+    expect(serializeGelbooruQuery(next)).toBe(
+      'solo constructor toString sort:user:asc score:10..80 highres',
+    );
+  });
+
   it('all 플레이스홀더 단독 상태에 필터 추가 시 all을 제거하고, 초기화 시 일반 태그는 보존한다', () => {
     let st = parseGelbooruQuery('all');
     st = toggleQuickTagFilter(st, 'ai-generated', 'exclude');
@@ -261,6 +272,15 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     expect(firstNav.searchParams.has('pid')).toBe(false);
     expect(btnSearch.dataset.dirty).toBe('0');
 
+    // 사용자가 검색창에 직접 입력(input 이벤트) -> 퀵 바 등급·점수 UI 양방향 동기화
+    input.value = 'solo rating:general score:>=100';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const btnG = bar!.querySelector<HTMLButtonElement>('button[data-rating="general"]')!;
+    const selectScore = bar!.querySelector<HTMLSelectElement>('select[aria-label="최소 점수 필터"]')!;
+    expect(btnG.dataset.state).toBe('include');
+    expect(btnE.dataset.state).toBe('off');
+    expect(selectScore.value).toBe('>=100');
+
     // 자동완성 스크립트가 이벤트 없이 검색창 값을 변경한 뒤 고화질 칩 클릭 -> 새 입력값이 유실되지 않음
     input.value = 'hatsune_miku';
     const btnHighres = bar!.querySelector<HTMLButtonElement>('button[data-quick-tag="highres"]')!;
@@ -286,7 +306,7 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     expect(doc.getElementById(GELBOORU_SEARCH_BAR_STYLE_ID)).toBeNull();
   });
 
-  it('검색창 요소가 DOM에서 교체되어도 새 입력값을 재파싱해 이전 상태로 덮어쓰지 않는다', async () => {
+  it('검색창 요소가 교체된 직후 refresh() 전에도 새 입력을 즉시 재연결해 이전 상태로 덮어쓰지 않는다', async () => {
     const doc = makeDoc(`
       <html><body>
         <form id="search-form">
@@ -307,7 +327,7 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
 
     await flushMicrotasks();
 
-    // 페이지가 검색창을 새 input(값: '1girl rating:general')으로 교체
+    // 페이지가 검색창을 새 input으로 교체한 직후(옵저버 150ms 디바운스 이전) 바로 검색 클릭
     const form = doc.querySelector('#search-form')!;
     const newInput = doc.createElement('input');
     newInput.id = 'tags-search';
@@ -315,13 +335,42 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     newInput.value = '1girl rating:general';
     form.replaceChildren(newInput);
 
-    ctrl!.refresh();
-    const btnG = doc.querySelector<HTMLButtonElement>('button[data-rating="general"]')!;
-    expect(btnG.dataset.state).toBe('include');
-
     const btnSearch = doc.querySelector<HTMLButtonElement>('.bte-gb-btn-search')!;
     btnSearch.click();
     expect(new URL(navigated[0]).searchParams.get('tags')).toBe('1girl rating:general');
+
+    // 이후 자동완성(무이벤트) 후 blur 시에도 초기화 버튼 등 UI가 최신화된다
+    newInput.value = '1girl animated';
+    newInput.dispatchEvent(new Event('blur'));
+    const btnReset = doc.querySelector<HTMLButtonElement>('.bte-gb-btn-reset')!;
+    expect(btnReset.disabled).toBe(false);
+
+    ctrl!.destroy();
+  });
+
+  it('초기 검색창이 비어 있고 URL tags에만 조건이 있을 때 첫 칩 클릭으로도 URL 조건이 유실되지 않는다', async () => {
+    const doc = makeDoc(`
+      <html><body>
+        <form><input id="tags-search" name="tags" value="" /></form>
+        <div class="thumbnail-container"></div>
+      </body></html>
+    `);
+
+    const ctrl = initGelbooruSearchBar({
+      doc,
+      url: 'https://gelbooru.com/index.php?page=post&s=list&tags=solo+-rating%3Aexplicit',
+      loadSettingsFn: async () => structuredClone(DEFAULT_SETTINGS),
+      loadSearchPrefsFn: async () => ({ instantSearch: false }),
+    });
+
+    await flushMicrotasks();
+
+    const input = doc.querySelector<HTMLInputElement>('#tags-search')!;
+    expect(input.value).toBe('solo -rating:explicit');
+
+    const btnHighres = doc.querySelector<HTMLButtonElement>('button[data-quick-tag="highres"]')!;
+    btnHighres.click();
+    expect(input.value).toBe('solo -rating:explicit highres');
 
     ctrl!.destroy();
   });

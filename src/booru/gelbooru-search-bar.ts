@@ -455,6 +455,9 @@ export function initGelbooruSearchBar(
    * 안전하게 반영하기 위해 모든 액션 직전에 연결된 검색창의 현재 값을 재파싱한다.
    */
   function syncStateFromBoundInput(): GelbooruQueryState {
+    if (!boundInput || !boundInput.isConnected) {
+      bindSearchInput(findGelbooruSearchInput(doc));
+    }
     if (boundInput && boundInput.isConnected) {
       currentState = parseGelbooruQuery(boundInput.value);
     }
@@ -588,6 +591,7 @@ export function initGelbooruSearchBar(
     if (!boundInput) return;
     boundInput.removeEventListener('input', handleSearchInputChange);
     boundInput.removeEventListener('change', handleSearchInputChange);
+    boundInput.removeEventListener('blur', handleSearchInputChange);
     boundInput = null;
   }
 
@@ -598,6 +602,7 @@ export function initGelbooruSearchBar(
     if (boundInput) {
       boundInput.addEventListener('input', handleSearchInputChange);
       boundInput.addEventListener('change', handleSearchInputChange);
+      boundInput.addEventListener('blur', handleSearchInputChange);
     }
     return true;
   }
@@ -828,11 +833,11 @@ export function initGelbooruSearchBar(
     if (!doc.body) return;
 
     const searchInput = findGelbooruSearchInput(doc);
-    const inputChanged = bindSearchInput(searchInput);
+    bindSearchInput(searchInput);
 
-    // 이미 연결되어 있으면 테마와 교체된 검색창 값 동기화
+    // 이미 연결되어 있으면 테마와 최신 검색창 값 동기화
     if (barEl && barEl.isConnected) {
-      if (inputChanged && searchInput) {
+      if (searchInput) {
         currentState = parseGelbooruQuery(searchInput.value);
       }
       barEl.dataset.bteTheme = detectPageTheme(doc);
@@ -847,6 +852,15 @@ export function initGelbooruSearchBar(
     const theme = detectPageTheme(doc);
 
     const initialRaw = getInitialQueryText(searchInput, getCurrentUrl());
+    // URL에서 복원한 초기 조건이 있고 검색창이 비어 있으면 1회 동기화해 첫 칩 클릭 시 유실을 방지한다
+    if (searchInput && !searchInput.value.trim() && initialRaw) {
+      isWritingInput = true;
+      try {
+        searchInput.value = initialRaw;
+      } finally {
+        isWritingInput = false;
+      }
+    }
     currentState = parseGelbooruQuery(initialRaw);
     appliedQuery = serializeGelbooruQuery(currentState);
 

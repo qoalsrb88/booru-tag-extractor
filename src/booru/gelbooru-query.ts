@@ -94,24 +94,24 @@ export const GELBOORU_QUICK_TAGS: readonly {
   { id: 'highres', label: '고화질', description: '고해상도 이미지 (highres)' },
 ] as const;
 
-const RATING_ALIAS_MAP: Record<string, GelbooruRating> = {
-  g: 'general',
-  general: 'general',
-  safe: 'general',
-  s: 'sensitive',
-  sensitive: 'sensitive',
-  q: 'questionable',
-  questionable: 'questionable',
-  e: 'explicit',
-  explicit: 'explicit',
-};
+const RATING_ALIAS_MAP = new Map<string, GelbooruRating>([
+  ['g', 'general'],
+  ['general', 'general'],
+  ['safe', 'general'],
+  ['s', 'sensitive'],
+  ['sensitive', 'sensitive'],
+  ['q', 'questionable'],
+  ['questionable', 'questionable'],
+  ['e', 'explicit'],
+  ['explicit', 'explicit'],
+]);
 
-const QUICK_TAG_ALIAS_MAP: Record<string, GelbooruQuickTagId> = {
-  animated: 'animated',
-  'ai-generated': 'ai-generated',
-  ai_generated: 'ai-generated',
-  highres: 'highres',
-};
+const QUICK_TAG_ALIAS_MAP = new Map<string, GelbooruQuickTagId>([
+  ['animated', 'animated'],
+  ['ai-generated', 'ai-generated'],
+  ['ai_generated', 'ai-generated'],
+  ['highres', 'highres'],
+]);
 
 export function createEmptyQueryState(): GelbooruQueryState {
   return {
@@ -192,7 +192,7 @@ function parseRatingToken(
   if (!isNeg && !isPos) return null;
 
   const val = lower.slice(isNeg ? '-rating:'.length : 'rating:'.length);
-  const mapped = RATING_ALIAS_MAP[val];
+  const mapped = RATING_ALIAS_MAP.get(val);
   if (!mapped) return null;
   return { rating: mapped, state: isNeg ? 'exclude' : 'include' };
 }
@@ -252,7 +252,7 @@ function parseQuickTagToken(
   const lower = token.toLowerCase();
   const isNeg = lower.startsWith('-');
   const tagName = isNeg ? lower.slice(1) : lower;
-  const mapped = QUICK_TAG_ALIAS_MAP[tagName];
+  const mapped = QUICK_TAG_ALIAS_MAP.get(tagName);
   if (!mapped) return null;
   return {
     id: mapped,
