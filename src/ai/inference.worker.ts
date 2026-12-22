@@ -137,6 +137,8 @@ async function handleLoadModel(
   }
 
   // MV3 확장 환경에서 로컬 WASM 경로 강제 지정 + 비-COOP/COEP 스레드 안전 설정
+  // 무해한 ORT WebGPU shape 노드 CPU 배치 경고([W:onnxruntime:])가 chrome://extensions 오류로 잡히지 않도록 error 이상만 출력
+  ort.env.logLevel = 'error';
   ort.env.wasm.wasmPaths = req.wasmBaseUrl;
   ort.env.wasm.proxy = false;
   ort.env.wasm.numThreads = self.crossOriginIsolated
@@ -159,6 +161,7 @@ async function handleLoadModel(
       newSession = await ort.InferenceSession.create(modelUint8, {
         executionProviders: ['webgpu'],
         graphOptimizationLevel: 'all',
+        logSeverityLevel: 3,
       });
       backend = 'webgpu';
     } catch (gpuErr) {
@@ -175,6 +178,7 @@ async function handleLoadModel(
     newSession = await ort.InferenceSession.create(modelUint8, {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all',
+      logSeverityLevel: 3,
     });
     backend = 'wasm';
   }
