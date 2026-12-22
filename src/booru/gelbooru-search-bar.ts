@@ -567,8 +567,8 @@ export function initGelbooruSearchBar(
     if (boundInput && boundInput.isConnected && boundInput.value !== serialized) {
       isWritingInput = true;
       try {
+        // Gelbooru 자동완성 드롭다운이 퀵 바를 가리지 않도록 input 이벤트는 인위 발사하지 않는다
         boundInput.value = serialized;
-        boundInput.dispatchEvent(new Event('input', { bubbles: true }));
       } finally {
         isWritingInput = false;
       }

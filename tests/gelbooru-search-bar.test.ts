@@ -252,11 +252,16 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     expect(selectSort.value).toBe('score:desc');
     expect(btnSearch.dataset.dirty).toBe('0');
 
-    // AI 버튼 우클릭 -> -ai-generated 즉시 제외 반영 (조합 모드라 아직 이동 안 함)
+    // AI 버튼 우클릭 -> -ai-generated 즉시 제외 반영 (조합 모드라 아직 이동 안 함, 자동완성 유발 input 이벤트 미발사)
+    let inputEventCount = 0;
+    input.addEventListener('input', () => {
+      inputEventCount++;
+    });
     const btnAi = bar!.querySelector<HTMLButtonElement>('button[data-quick-tag="ai-generated"]')!;
     btnAi.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     expect(btnAi.dataset.state).toBe('exclude');
     expect(input.value).toBe('1girl -rating:explicit sort:score:desc -ai-generated');
+    expect(inputEventCount).toBe(0);
     expect(btnSearch.dataset.dirty).toBe('1');
     expect(navigated).toEqual([]);
 
