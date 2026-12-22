@@ -132,6 +132,7 @@ function findGelbooruSearchInput(doc: Document): HTMLInputElement | null {
 interface MountAnchor {
   target: Element;
   position: InsertPosition;
+  layout: 'list' | 'list-top' | 'home';
 }
 
 function findMountAnchor(
@@ -142,27 +143,40 @@ function findMountAnchor(
   const form = searchInput?.closest('form') ?? null;
 
   if (pageKind === 'home') {
-    if (form) return { target: form, position: 'afterend' };
-    if (searchInput) return { target: searchInput, position: 'afterend' };
+    if (form) return { target: form, position: 'afterend', layout: 'home' };
+    if (searchInput) return { target: searchInput, position: 'afterend', layout: 'home' };
     return null;
   }
 
-  // 목록 페이지(s=list): 썸네일 그리드 상단에 1줄 배치
+  // 목록 페이지(s=list): 실사이트 #container(CSS Grid)의 div.searchArea 바로 아래(grid-row: 4) 전폭 슬롯 우선 배치
+  // (단, .headerAd / .informationLeftMenu가 이미 4행을 점유 중이면 아래 .thumbnail-container 앞 폴백)
+  const container = doc.querySelector('#container');
+  const containerChildren = container ? Array.from(container.children) : [];
+  const searchArea =
+    containerChildren.find((el) => el.classList.contains('searchArea')) ?? null;
+  const hasRow4Occupant = containerChildren.some(
+    (el) => el.classList.contains('headerAd') || el.classList.contains('informationLeftMenu'),
+  );
+  if (searchArea && !hasRow4Occupant) {
+    return { target: searchArea, position: 'afterend', layout: 'list-top' };
+  }
+
+  // 폴백: 썸네일 그리드 상단에 1줄 배치
   const thumbGrid =
     doc.querySelector('.thumbnail-container') ??
     doc.querySelector('.image-list') ??
     doc.querySelector('#post-list .content');
   if (thumbGrid) {
-    return { target: thumbGrid, position: 'beforebegin' };
+    return { target: thumbGrid, position: 'beforebegin', layout: 'list' };
   }
 
   const firstThumb = doc.querySelector('article.thumbnail-preview, span.thumb');
   if (firstThumb?.parentElement) {
-    return { target: firstThumb.parentElement, position: 'beforebegin' };
+    return { target: firstThumb.parentElement, position: 'beforebegin', layout: 'list' };
   }
 
-  if (form) return { target: form, position: 'beforebegin' };
-  if (searchInput) return { target: searchInput, position: 'beforebegin' };
+  if (form) return { target: form, position: 'beforebegin', layout: 'list' };
+  if (searchInput) return { target: searchInput, position: 'beforebegin', layout: 'list' };
   return null;
 }
 
@@ -182,7 +196,7 @@ const SCOPED_STYLE_CSS = `
   max-width: 100%;
   box-sizing: border-box;
   padding: 5px 8px;
-  margin: 0 0 12px 0;
+  margin: 0;
   border-radius: 8px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif;
   font-size: 12px;
@@ -190,13 +204,30 @@ const SCOPED_STYLE_CSS = `
   text-align: left;
 }
 
+/* 실사이트 Gelbooru 목록(#container CSS Grid 4행): 상단 전폭 검색창(input#tags-search, left ~58px) 바로 아래 밀착 */
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-layout="list-top"] {
+  grid-column: 1 / 3;
+  grid-row: 4;
+  justify-self: start;
+  margin: -2px 10px 6px 58px;
+  max-width: calc(100% - 68px);
+}
+
+@media (max-width: 820px) {
+  .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-layout="list-top"] {
+    margin: -2px 10px 6px 10px;
+    max-width: calc(100% - 20px);
+  }
+}
+
+/* 실사이트 Gelbooru 홈: <form> 내부 하단 17px 빈 줄을 상쇄해 검색창 바로 아래(~7px)에 밀착 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-layout="home"] {
   --gb-h: 24px;
   display: flex;
   width: fit-content;
   max-width: calc(100% - 24px);
   padding: 4px 8px;
-  margin: 8px auto 2px auto;
+  margin: -10px auto 6px auto;
   justify-content: center;
 }
 
@@ -567,56 +598,41 @@ export function initGelbooruSearchBar(
   let btnSearch: HTMLButtonElement | null = null;
   let btnReset: HTMLButtonElement | null = null;
 
-  // 홈 페이지 하단 파란 푸터와 텍스트가 겹치지 않도록 조정한 조상 스타일 원복 목록
-  const homeSpacingBackups: Array<{
+  // 홈 페이지 body 배경 이미지(index_back.png)와 마스코트/텍스트 정렬을 맞추기 위한 스타일 백업
+  const homeStyleBackups: Array<{
     el: HTMLElement;
-    prop: 'height' | 'marginTop' | 'paddingTop';
+    prop: 'backgroundPositionY' | 'height';
     prev: string;
   }> = [];
 
   function restoreHomeSpacing(): void {
-    while (homeSpacingBackups.length > 0) {
-      const item = homeSpacingBackups.pop()!;
+    while (homeStyleBackups.length > 0) {
+      const item = homeStyleBackups.pop()!;
       item.el.style[item.prop] = item.prev;
     }
   }
 
   function adjustHomeSpacing(mountedBar: HTMLElement): void {
     restoreHomeSpacing();
-    if (pageKind !== 'home') return;
+    if (pageKind !== 'home' || !doc.body) return;
     const win = doc.defaultView;
-    if (!win?.getComputedStyle) return;
+    const csBody = win?.getComputedStyle?.(doc.body);
+    const bgImg = csBody?.backgroundImage || doc.body.style.background || '';
 
-    const barHeight = Math.round(mountedBar.getBoundingClientRect().height) || 34;
-    const liftPx = Math.min(44, barHeight + 10);
-
-    let cur: HTMLElement | null = mountedBar.parentElement;
-    let lifted = false;
-    for (let depth = 0; depth < 3 && cur && cur !== doc.body && cur !== doc.documentElement; depth++) {
-      const cs = win.getComputedStyle(cur);
-
-      // 고정 높이로 인해 내부 텍스트(Terms of service 등)가 하단 푸터로 삐져나오면 자동 확장
-      if (cur.scrollHeight > cur.clientHeight + 2 && cs.height && cs.height !== 'auto') {
-        homeSpacingBackups.push({ el: cur, prop: 'height', prev: cur.style.height });
-        cur.style.height = 'auto';
+    // Gelbooru 홈의 파란 띠는 body background(index_back.png repeat-x)이므로,
+    // 퀵 바 추가로 늘어난 순높이만큼 backgroundPositionY를 함께 내려 텍스트·마스코트와 정렬 유지
+    if (/index_back/i.test(bgImg)) {
+      const barH = Math.round(mountedBar.getBoundingClientRect().height) || 34;
+      // margin-top: -10px, margin-bottom: 6px 반영한 순높이 증가량
+      const netShift = Math.max(0, barH - 4);
+      if (netShift > 0) {
+        homeStyleBackups.push({
+          el: doc.body,
+          prop: 'backgroundPositionY',
+          prev: doc.body.style.backgroundPositionY,
+        });
+        doc.body.style.backgroundPositionY = `${netShift}px`;
       }
-
-      // 상단 여백이 충분한 홈 래퍼(#static-index 등)는 바 높이만큼 위로 살짝 당겨 원위치 유지
-      if (!lifted) {
-        const mt = Number.parseFloat(cs.marginTop);
-        const pt = Number.parseFloat(cs.paddingTop);
-        if (Number.isFinite(mt) && mt >= liftPx + 8) {
-          homeSpacingBackups.push({ el: cur, prop: 'marginTop', prev: cur.style.marginTop });
-          cur.style.marginTop = `${Math.max(8, Math.round(mt - liftPx))}px`;
-          lifted = true;
-        } else if (Number.isFinite(pt) && pt >= liftPx + 8) {
-          homeSpacingBackups.push({ el: cur, prop: 'paddingTop', prev: cur.style.paddingTop });
-          cur.style.paddingTop = `${Math.max(8, Math.round(pt - liftPx))}px`;
-          lifted = true;
-        }
-      }
-
-      cur = cur.parentElement;
     }
   }
 
@@ -780,7 +796,7 @@ export function initGelbooruSearchBar(
     return true;
   }
 
-  function buildBarElement(theme: 'light' | 'dark'): HTMLElement {
+  function buildBarElement(theme: 'light' | 'dark', layout: MountAnchor['layout']): HTMLElement {
     ratingButtons.clear();
     quickTagButtons.clear();
 
@@ -788,7 +804,7 @@ export function initGelbooruSearchBar(
     bar.className = GELBOORU_SEARCH_BAR_CLASS;
     bar.setAttribute(BAR_MARK_ATTR, '1');
     bar.dataset.bteTheme = theme;
-    bar.dataset.bteLayout = pageKind;
+    bar.dataset.bteLayout = layout;
     bar.setAttribute('role', 'region');
     bar.setAttribute('aria-label', 'Gelbooru 검색 퀵 필터 바');
 
@@ -1055,7 +1071,7 @@ export function initGelbooruSearchBar(
     currentState = parseGelbooruQuery(initialRaw);
     appliedQuery = serializeGelbooruQuery(currentState);
 
-    barEl = buildBarElement(theme);
+    barEl = buildBarElement(theme, anchor.layout);
     anchor.target.insertAdjacentElement(anchor.position, barEl);
     syncUiFromState();
     adjustHomeSpacing(barEl);

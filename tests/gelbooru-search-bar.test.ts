@@ -380,9 +380,41 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     ctrl!.destroy();
   });
 
-  it('메인 홈 페이지에서는 검색 폼 바로 아래에 home 레이아웃으로 배치된다', async () => {
+  it('실사이트 #container > .searchArea 그리드 구조에서는 검색창 바로 아래(list-top)에 배치된다', async () => {
     const doc = makeDoc(`
       <html><body>
+        <div id="container">
+          <div class="searchArea">
+            <form action="index.php?page=post&s=list" method="get">
+              <input id="tags-search" name="tags" value="rating:general" />
+            </form>
+          </div>
+          <section class="aside"></section>
+          <main><div class="thumbnail-container"></div></main>
+        </div>
+      </body></html>
+    `);
+
+    const ctrl = initGelbooruSearchBar({
+      doc,
+      url: 'https://gelbooru.com/index.php?page=post&s=list&tags=rating%3Ageneral',
+      loadSettingsFn: async () => structuredClone(DEFAULT_SETTINGS),
+      loadSearchPrefsFn: async () => ({ instantSearch: false }),
+    });
+
+    await flushMicrotasks();
+
+    const searchArea = doc.querySelector('.searchArea');
+    const bar = doc.querySelector<HTMLElement>('.bte-gb-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.previousElementSibling).toBe(searchArea);
+    expect(bar?.dataset.bteLayout).toBe('list-top');
+    ctrl!.destroy();
+  });
+
+  it('메인 홈 페이지에서는 검색 폼 바로 아래에 home 레이아웃으로 배치되고 body 배경 위치를 보정·원복한다', async () => {
+    const doc = makeDoc(`
+      <html><body style="background: url('layout/index_back.png') repeat-x;">
         <div id="static-index">
           <form action="index.php?page=post&s=list" method="get">
             <input id="tags-search" name="tags" value="" />
@@ -391,6 +423,7 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
       </body></html>
     `);
 
+    const prevBgY = doc.body.style.backgroundPositionY;
     const ctrl = initGelbooruSearchBar({
       doc,
       url: 'https://gelbooru.com/',
@@ -406,7 +439,9 @@ describe('Gelbooru 검색 퀵 필터 바 DOM 주입 및 양방향 동기화', ()
     expect(bar).not.toBeNull();
     expect(bar?.previousElementSibling).toBe(form);
     expect(bar?.dataset.bteLayout).toBe('home');
+    expect(doc.body.style.backgroundPositionY).toBe('30px');
     ctrl!.destroy();
+    expect(doc.body.style.backgroundPositionY).toBe(prevBgY);
   });
 
   it('mergeSettings와 mergeGelbooruSearchPrefs가 설정을 독립적으로 안전하게 병합한다', () => {
