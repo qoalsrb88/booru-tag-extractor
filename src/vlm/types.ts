@@ -1,3 +1,4 @@
+import { VLM_WEIGHT_DEFAULT } from '../shared/constants';
 import type { ExtractionPresetId } from '../shared/types';
 
 export type VlmProviderId =
@@ -56,6 +57,8 @@ export interface VlmSettings {
   depth: VlmDepth;
   maxDimension: VlmMaxDimension;
   reasoningEffort: VlmReasoningEffort;
+  /** V5 보강 블록 전체 가중치 (0.1~2.0, 0.1 단위, 기본값 1.0 = 가중치 구문 미적용) */
+  weight: number;
   customInstruction: string;
 }
 
@@ -259,5 +262,6 @@ export const DEFAULT_VLM_SETTINGS: VlmSettings = {
   depth: 'standard',
   maxDimension: 1024,
   reasoningEffort: 'auto',
+  weight: VLM_WEIGHT_DEFAULT,
   customInstruction: '',
 };

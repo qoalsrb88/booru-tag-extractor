@@ -253,6 +253,11 @@ export const PREVIEW_HEIGHT_MIN = 64;
 export const PREVIEW_HEIGHT_DEFAULT = 116;
 export const PREVIEW_HEIGHT_MAX = 420;
 
+export const VLM_WEIGHT_MIN = 0.1;
+export const VLM_WEIGHT_MAX = 2.0;
+export const VLM_WEIGHT_STEP = 0.1;
+export const VLM_WEIGHT_DEFAULT = 1.0;
+
 export const DEFAULT_SETTINGS: FormatSettings = {
   settingsVersion: SETTINGS_VERSION,
   extractionPreset: 'character-design',

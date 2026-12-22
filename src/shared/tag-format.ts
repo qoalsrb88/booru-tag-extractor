@@ -7,6 +7,9 @@ import {
   SEMANTIC_LAYOUT_SECTION_COLORS,
   SEMANTIC_LAYOUT_SECTION_LABELS,
   SEMANTIC_LAYOUT_SECTION_RGB,
+  VLM_WEIGHT_DEFAULT,
+  VLM_WEIGHT_MAX,
+  VLM_WEIGHT_MIN,
 } from './constants';
 import {
   fallbackClassifyTag,
@@ -297,25 +300,48 @@ export function formatVlmDetailText(
   return out;
 }
 
-/** 활성화된 VLM 자연어 보강 항목만 문자열로 직렬화 */
+/** VLM 전체 가중치를 0.1 단위 [0.1, 2.0] 범위로 정규화한다 (부동소수점 오차 제거). */
+export function normalizeVlmWeight(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return VLM_WEIGHT_DEFAULT;
+  const clamped = Math.min(VLM_WEIGHT_MAX, Math.max(VLM_WEIGHT_MIN, num));
+  return Math.round(clamped * 10) / 10;
+}
+
+/** UI·프롬프트 표기용 1자리 소수 문자열 (예: "0.7", "1.0", "1.2") */
+export function formatVlmWeightValue(weight: number): string {
+  return normalizeVlmWeight(weight).toFixed(1);
+}
+
+/** 활성화된 VLM 자연어 보강 항목만 문자열로 직렬화 (가중치 != 1.0 시 NAI :: 또는 로컬 () 문법 적용) */
 export function buildVlmOnlyCopyText(
   vlmDetails: readonly string[],
   settings: Pick<FormatSettings, 'separator' | 'trailingComma' | 'escapeParens'>,
   vlmStyle: 'phrases' | 'sentences',
+  vlmWeight: number = VLM_WEIGHT_DEFAULT,
 ): string {
   const formatted = vlmDetails
     .map((d) => formatVlmDetailText(d, settings, vlmStyle))
     .filter(Boolean);
   if (formatted.length === 0) return '';
 
-  if (vlmStyle === 'sentences') {
-    return formatted.join(' ');
+  const isComma = settings.separator === 'comma';
+  const body =
+    vlmStyle === 'sentences'
+      ? formatted.join(' ')
+      : formatted.join(isComma ? ', ' : ' ');
+  const trailing = vlmStyle === 'phrases' && isComma && settings.trailingComma ? ',' : '';
+
+  const weight = normalizeVlmWeight(vlmWeight);
+  if (weight === VLM_WEIGHT_DEFAULT) {
+    return `${body}${trailing}`;
   }
 
-  const isComma = settings.separator === 'comma';
-  const joiner = isComma ? ', ' : ' ';
-  const trailing = isComma && settings.trailingComma ? ',' : '';
-  return `${formatted.join(joiner)}${trailing}`;
+  const weightLabel = weight.toFixed(1);
+  if (settings.escapeParens) {
+    return `(${body}:${weightLabel})${trailing}`;
+  }
+  return `${weightLabel}::${body} ::${trailing}`;
 }
 
 /**
@@ -330,8 +356,9 @@ export function buildCombinedCopyText(
     'separator' | 'trailingComma' | 'lineBreakByCategory' | 'escapeParens'
   >,
   vlmStyle: 'phrases' | 'sentences',
+  vlmWeight: number = VLM_WEIGHT_DEFAULT,
 ): string {
-  const vlmBlock = buildVlmOnlyCopyText(vlmDetails, settings, vlmStyle);
+  const vlmBlock = buildVlmOnlyCopyText(vlmDetails, settings, vlmStyle, vlmWeight);
   if (!vlmBlock) {
     return formatCopyGroupsToText(groups, settings);
   }

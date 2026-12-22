@@ -75,6 +75,25 @@ describe('VLM 설정·URL 보안 검증 및 로컬 폴백 판별', () => {
     expect(parseBase64DataUrl(SAMPLE_PNG_DATA_URL).mimeType).toBe('image/png');
     expect(() => parseBase64DataUrl('https://example.com/a.png')).toThrow(VlmError);
   });
+
+  it('VLM 가중치 설정은 기본 1.0으로 병합·클램핑되며 API 캐시 키에는 영향을 주지 않는다', () => {
+    expect(mergeVlmSettings(undefined).weight).toBe(1.0);
+    expect(mergeVlmSettings({ weight: 0.7 }).weight).toBe(0.7);
+    expect(mergeVlmSettings({ weight: 0.01 }).weight).toBe(0.1);
+    expect(mergeVlmSettings({ weight: 9.9 }).weight).toBe(2.0);
+    expect(mergeVlmSettings({ weight: Number.NaN }).weight).toBe(1.0);
+
+    const client = new VlmClient();
+    const req = {
+      imageDataUrl: SAMPLE_PNG_DATA_URL,
+      anchorTags: ['1girl'],
+      extractionPreset: 'character-design' as const,
+      includeDesignProps: false,
+    };
+    const keyDefault = client.buildCacheKey(req, mergeVlmSettings({ weight: 1.0 }));
+    const keyWeighted = client.buildCacheKey(req, mergeVlmSettings({ weight: 0.7 }));
+    expect(keyWeighted).toBe(keyDefault);
+  });
 });
 
 describe('VLM 프롬프트 빌더 및 응답 파서', () => {

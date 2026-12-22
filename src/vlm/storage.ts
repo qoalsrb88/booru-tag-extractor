@@ -1,4 +1,5 @@
 import { STORAGE_KEYS } from '../shared/constants';
+import { normalizeVlmWeight } from '../shared/tag-format';
 import {
   DEFAULT_VLM_SETTINGS,
   VLM_PROVIDER_METAS,
@@ -107,6 +108,7 @@ export function mergeVlmSettings(raw: Partial<VlmSettings> | undefined): VlmSett
     reasoningEffort: isValidReasoningEffort(raw.reasoningEffort)
       ? raw.reasoningEffort
       : DEFAULT_VLM_SETTINGS.reasoningEffort,
+    weight: normalizeVlmWeight(raw.weight),
     customInstruction:
       typeof raw.customInstruction === 'string' ? raw.customInstruction.slice(0, 600) : '',
   };
@@ -200,6 +202,7 @@ export async function patchVlmPreferences(
       | 'depth'
       | 'maxDimension'
       | 'reasoningEffort'
+      | 'weight'
       | 'customInstruction'
     >
   >,

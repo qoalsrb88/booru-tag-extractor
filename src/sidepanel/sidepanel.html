@@ -263,6 +263,51 @@
               </button>
             </div>
           </div>
+          <div class="vlm-weight-bar">
+            <span
+              class="vlm-weight-label"
+              title="V5 보강 블록 전체 가중치 (1.0 = 원본 그대로, 조절 시 NAI 0.7::… :: / 로컬 (…:0.7) 적용)"
+            >
+              전체 가중치
+            </span>
+            <button
+              id="btn-vlm-weight-dec"
+              type="button"
+              class="vlm-step-btn"
+              title="가중치 0.1 감소"
+              aria-label="가중치 0.1 감소"
+            >
+              −
+            </button>
+            <input
+              id="slider-vlm-weight"
+              type="range"
+              min="0.1"
+              max="2.0"
+              step="0.1"
+              value="1.0"
+              aria-label="V5 보강 전체 가중치"
+            />
+            <button
+              id="btn-vlm-weight-inc"
+              type="button"
+              class="vlm-step-btn"
+              title="가중치 0.1 증가"
+              aria-label="가중치 0.1 증가"
+            >
+              +
+            </button>
+            <span id="val-vlm-weight" class="vlm-weight-val">1.0</span>
+            <button
+              id="btn-vlm-weight-reset"
+              type="button"
+              class="vlm-reset-btn"
+              title="기본값 1.0으로 초기화"
+              disabled
+            >
+              기본
+            </button>
+          </div>
           <div id="vlm-stale-hint" class="vlm-stale-hint is-hidden"></div>
           <div id="vlm-chip-list" class="vlm-chip-list"></div>
         </section>
@@ -551,6 +596,52 @@
                 <option value="medium">보통 (medium · 균형)</option>
                 <option value="high">높음 (high · 심층)</option>
               </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="vlm-setting-weight-head">
+              <label for="slider-vlm-weight-setting">기본 전체 가중치 (V5 보강 블록)</label>
+              <span id="vlm-weight-syntax-hint" class="meta-muted">1.0 · 원본 그대로</span>
+            </div>
+            <div class="vlm-weight-bar vlm-weight-bar-setting">
+              <button
+                id="btn-vlm-weight-setting-dec"
+                type="button"
+                class="vlm-step-btn"
+                title="가중치 0.1 감소"
+                aria-label="기본 가중치 0.1 감소"
+              >
+                −
+              </button>
+              <input
+                id="slider-vlm-weight-setting"
+                type="range"
+                min="0.1"
+                max="2.0"
+                step="0.1"
+                value="1.0"
+                aria-label="V5 보강 기본 전체 가중치"
+              />
+              <button
+                id="btn-vlm-weight-setting-inc"
+                type="button"
+                class="vlm-step-btn"
+                title="가중치 0.1 증가"
+                aria-label="기본 가중치 0.1 증가"
+              >
+                +
+              </button>
+              <span id="val-vlm-weight-setting" class="vlm-weight-val">1.0</span>
+              <button
+                id="btn-vlm-weight-setting-reset"
+                type="button"
+                class="vlm-reset-btn"
+                title="기본값 1.0으로 초기화"
+                disabled
+              >
+                기본
+              </button>
             </div>
           </div>
 

@@ -23,6 +23,10 @@ import {
   SEMANTIC_LAYOUT_SECTION_ORDER,
   SEMANTIC_LAYOUT_SECTION_RGB,
   STORAGE_KEYS,
+  VLM_WEIGHT_DEFAULT,
+  VLM_WEIGHT_MAX,
+  VLM_WEIGHT_MIN,
+  VLM_WEIGHT_STEP,
 } from '../shared/constants';
 import type {
   ClassifyTagsResponse,
@@ -58,7 +62,9 @@ import {
   compareBooruAndAiTags,
   formatSingleTag,
   formatVlmDetailText,
+  formatVlmWeightValue,
   normalizeTagName,
+  normalizeVlmWeight,
   parseBlacklistInput,
   selectDisplayTags,
   type CopyOutputGroup,
@@ -265,6 +271,11 @@ const dom = {
   btnVlmToggleAll: el<HTMLButtonElement>('btn-vlm-toggle-all'),
   btnVlmCopyOnly: el<HTMLButtonElement>('btn-vlm-copy-only'),
   btnVlmRegenerate: el<HTMLButtonElement>('btn-vlm-regenerate'),
+  sliderVlmWeight: el<HTMLInputElement>('slider-vlm-weight'),
+  btnVlmWeightDec: el<HTMLButtonElement>('btn-vlm-weight-dec'),
+  btnVlmWeightInc: el<HTMLButtonElement>('btn-vlm-weight-inc'),
+  valVlmWeight: el<HTMLSpanElement>('val-vlm-weight'),
+  btnVlmWeightReset: el<HTMLButtonElement>('btn-vlm-weight-reset'),
   vlmStaleHint: el<HTMLDivElement>('vlm-stale-hint'),
   vlmChipList: el<HTMLDivElement>('vlm-chip-list'),
 
@@ -322,6 +333,12 @@ const dom = {
   selectVlmDepth: el<HTMLSelectElement>('select-vlm-depth'),
   selectVlmMaxDim: el<HTMLSelectElement>('select-vlm-max-dim'),
   selectVlmReasoning: el<HTMLSelectElement>('select-vlm-reasoning'),
+  sliderVlmWeightSetting: el<HTMLInputElement>('slider-vlm-weight-setting'),
+  btnVlmWeightSettingDec: el<HTMLButtonElement>('btn-vlm-weight-setting-dec'),
+  btnVlmWeightSettingInc: el<HTMLButtonElement>('btn-vlm-weight-setting-inc'),
+  valVlmWeightSetting: el<HTMLSpanElement>('val-vlm-weight-setting'),
+  btnVlmWeightSettingReset: el<HTMLButtonElement>('btn-vlm-weight-setting-reset'),
+  vlmWeightSyntaxHint: el<HTMLSpanElement>('vlm-weight-syntax-hint'),
   textareaVlmCustom: el<HTMLTextAreaElement>('textarea-vlm-custom'),
   vlmFallbackHint: el<HTMLParagraphElement>('vlm-fallback-hint'),
 
@@ -515,6 +532,7 @@ function syncPresetControlsUi(): void {
   dom.wrapLineBreak.classList.toggle('is-checked', state.settings.lineBreakByCategory);
   dom.btnSyntaxNai.classList.toggle('is-active', !state.settings.escapeParens);
   dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
+  syncVlmWeightUi();
 }
 
 const PACK_FALLBACK_WARN_TEXT =
@@ -894,9 +912,14 @@ function renderCopyPreview(
   const isComma = state.settings.separator === 'comma';
   const tagJoiner = isComma ? ', ' : ' ';
   const trailing = isComma && state.settings.trailingComma ? ',' : '';
+  const vlmWeight = normalizeVlmWeight(state.vlmSettings.weight);
   const vlmBlockText = hasVlm
-    ? buildVlmOnlyCopyText(formattedVlm, state.settings, vlmStyle)
+    ? buildVlmOnlyCopyText(vlmTexts, state.settings, vlmStyle, vlmWeight)
     : '';
+  const vlmSegTitle =
+    vlmWeight !== VLM_WEIGHT_DEFAULT
+      ? `V5 자연어 보강 (${formattedVlm.length}개 · 가중치 ${formatVlmWeightValue(vlmWeight)})`
+      : `V5 자연어 보강 (${formattedVlm.length}개)`;
 
   if (state.settings.lineBreakByCategory) {
     groups.forEach((group, idx) => {
@@ -921,7 +944,7 @@ function renderCopyPreview(
       const seg = document.createElement('span');
       seg.className = 'preview-seg';
       seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
-      seg.title = `V5 자연어 보강 (${formattedVlm.length}개)`;
+      seg.title = vlmSegTitle;
       seg.textContent = vlmBlockText;
       row.appendChild(seg);
       dom.copyPreview.appendChild(row);
@@ -955,7 +978,7 @@ function renderCopyPreview(
     const seg = document.createElement('span');
     seg.className = 'preview-seg';
     seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
-    seg.title = `V5 자연어 보강 (${formattedVlm.length}개)`;
+    seg.title = vlmSegTitle;
     seg.textContent = vlmBlockText;
     wrap.appendChild(seg);
   }
@@ -1332,6 +1355,35 @@ function cancelPendingVlmSettingsRequests(): void {
   dom.btnVlmTest.disabled = false;
 }
 
+function syncVlmWeightUi(): void {
+  const weight = normalizeVlmWeight(state.vlmSettings.weight);
+  state.vlmSettings.weight = weight;
+  const text = formatVlmWeightValue(weight);
+  const isDefault = weight === VLM_WEIGHT_DEFAULT;
+  const atMin = weight <= VLM_WEIGHT_MIN;
+  const atMax = weight >= VLM_WEIGHT_MAX;
+
+  dom.sliderVlmWeight.value = text;
+  dom.valVlmWeight.textContent = text;
+  dom.valVlmWeight.classList.toggle('is-weighted', !isDefault);
+  dom.btnVlmWeightDec.disabled = atMin;
+  dom.btnVlmWeightInc.disabled = atMax;
+  dom.btnVlmWeightReset.disabled = isDefault;
+
+  dom.sliderVlmWeightSetting.value = text;
+  dom.valVlmWeightSetting.textContent = text;
+  dom.valVlmWeightSetting.classList.toggle('is-weighted', !isDefault);
+  dom.btnVlmWeightSettingDec.disabled = atMin;
+  dom.btnVlmWeightSettingInc.disabled = atMax;
+  dom.btnVlmWeightSettingReset.disabled = isDefault;
+
+  dom.vlmWeightSyntaxHint.textContent = isDefault
+    ? '1.0 · 원본 그대로'
+    : state.settings.escapeParens
+      ? `(…:${text}) 적용`
+      : `${text}::… :: 적용`;
+}
+
 function syncVlmSettingsUi(): void {
   renderVlmProviderOptions();
   fillVlmProfileInputs(state.vlmSettings.activeProvider);
@@ -1339,6 +1391,7 @@ function syncVlmSettingsUi(): void {
   dom.selectVlmDepth.value = state.vlmSettings.depth;
   dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
   dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
+  syncVlmWeightUi();
   dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
   updateVlmStatusPillsAndHints();
   renderTargetCard();
@@ -2106,6 +2159,14 @@ function loadDemoPreviewIfRequested(): boolean {
     };
   }
 
+  if (params.has('weight')) {
+    state.vlmSettings.weight = normalizeVlmWeight(params.get('weight'));
+    syncVlmWeightUi();
+  }
+  if (params.get('tab') === 'model') {
+    switchTab('model');
+  }
+
   dom.statusSubtitle.textContent = 'Danbooru 포스트 감지됨 (데모 미리보기)';
   updateBackendBadge();
   renderTargetCard();
@@ -2189,7 +2250,12 @@ function bindEvents(): void {
 
   dom.btnVlmCopyOnly.addEventListener('click', async () => {
     const texts = getEnabledVlmDetailTexts();
-    const out = buildVlmOnlyCopyText(texts, state.settings, getEffectiveVlmStyle());
+    const out = buildVlmOnlyCopyText(
+      texts,
+      state.settings,
+      getEffectiveVlmStyle(),
+      state.vlmSettings.weight,
+    );
     if (!out) return;
     try {
       await navigator.clipboard.writeText(out);
@@ -2202,6 +2268,43 @@ function bindEvents(): void {
   dom.btnVlmRegenerate.addEventListener('click', () => {
     void runVlmEnrichOnCurrentTarget({ forceRefresh: true });
   });
+
+  const applyVlmWeight = (nextRaw: number, persist: boolean) => {
+    const next = normalizeVlmWeight(nextRaw);
+    const changed = state.vlmSettings.weight !== next;
+    state.vlmSettings.weight = next;
+    syncVlmWeightUi();
+    if (changed) {
+      renderTagsAndFooter();
+    }
+    if (persist) {
+      void patchVlmPreferences({ weight: next });
+    }
+  };
+
+  for (const slider of [dom.sliderVlmWeight, dom.sliderVlmWeightSetting]) {
+    slider.addEventListener('input', () => {
+      applyVlmWeight(Number.parseFloat(slider.value), false);
+    });
+    slider.addEventListener('change', () => {
+      applyVlmWeight(Number.parseFloat(slider.value), true);
+    });
+  }
+  for (const btn of [dom.btnVlmWeightDec, dom.btnVlmWeightSettingDec]) {
+    btn.addEventListener('click', () => {
+      applyVlmWeight(state.vlmSettings.weight - VLM_WEIGHT_STEP, true);
+    });
+  }
+  for (const btn of [dom.btnVlmWeightInc, dom.btnVlmWeightSettingInc]) {
+    btn.addEventListener('click', () => {
+      applyVlmWeight(state.vlmSettings.weight + VLM_WEIGHT_STEP, true);
+    });
+  }
+  for (const btn of [dom.btnVlmWeightReset, dom.btnVlmWeightSettingReset]) {
+    btn.addEventListener('click', () => {
+      applyVlmWeight(VLM_WEIGHT_DEFAULT, true);
+    });
+  }
 
   for (const btn of dom.compareButtons) {
     btn.addEventListener('click', () => {
@@ -2313,6 +2416,7 @@ function bindEvents(): void {
       getEnabledVlmDetailTexts(),
       state.settings,
       getEffectiveVlmStyle(),
+      state.vlmSettings.weight,
     );
     if (!text) return;
     try {
@@ -2728,8 +2832,10 @@ function bindEvents(): void {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
       let changed = false;
+      let weightChanged = false;
       if (changes[STORAGE_KEYS.VLM_SETTINGS]) {
         const currentActive = state.vlmSettings.activeProvider;
+        const prevWeight = state.vlmSettings.weight;
         const incoming = mergeVlmSettings(
           changes[STORAGE_KEYS.VLM_SETTINGS].newValue as Partial<VlmSettings> | undefined,
         );
@@ -2741,9 +2847,11 @@ function bindEvents(): void {
         dom.selectVlmDepth.value = state.vlmSettings.depth;
         dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
         dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
+        syncVlmWeightUi();
         if (document.activeElement !== dom.textareaVlmCustom) {
           dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
         }
+        weightChanged = prevWeight !== state.vlmSettings.weight;
         changed = true;
       }
       if (changes[STORAGE_KEYS.VLM_SECRETS]) {
@@ -2756,6 +2864,9 @@ function bindEvents(): void {
         renderVlmProviderOptions();
         updateVlmStatusPillsAndHints();
         renderTargetCard();
+        if (weightChanged) {
+          renderTagsAndFooter();
+        }
       }
     });
   }

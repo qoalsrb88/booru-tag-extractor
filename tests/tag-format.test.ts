@@ -7,6 +7,8 @@ import {
   buildVlmOnlyCopyText,
   compareBooruAndAiTags,
   formatSingleTag,
+  formatVlmWeightValue,
+  normalizeVlmWeight,
   parseBlacklistInput,
   selectDisplayTags,
 } from '../src/shared/tag-format';
@@ -192,5 +194,67 @@ describe('태그 포맷팅·필터링·비교 로직', () => {
     expect(buildCombinedCopyText([], details, settings, 'sentences')).toBe(
       'sheer lace sleeves (delicate trim). warm afternoon rim light across her cheek.',
     );
+  });
+
+  it('V5 보강 전체 가중치(기본 1.0 · 0.1 단위)를 NAI 및 로컬 문법으로 정확히 래핑하고 경계값을 정규화한다', () => {
+    expect(normalizeVlmWeight(undefined)).toBe(1.0);
+    expect(normalizeVlmWeight(Number.NaN)).toBe(1.0);
+    expect(normalizeVlmWeight(0.0)).toBe(0.1);
+    expect(normalizeVlmWeight(-0.5)).toBe(0.1);
+    expect(normalizeVlmWeight(3.5)).toBe(2.0);
+    expect(normalizeVlmWeight(0.7 + 0.1)).toBe(0.8);
+    expect(formatVlmWeightValue(0.7)).toBe('0.7');
+    expect(formatVlmWeightValue(2)).toBe('2.0');
+
+    const settings: FormatSettings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      extractionPreset: 'raw-all',
+      escapeParens: false,
+      lineBreakByCategory: true,
+      trailingComma: true,
+    };
+    const tags: TagItem[] = [
+      { name: 'android', category: 'general' },
+      { name: 'cyborg', category: 'general' },
+    ];
+    const groups = buildCopyGroups(tags, settings, new Set());
+    const details = [
+      'paired swept-back black blade-shaped horns',
+      'forked cyan blade tip',
+    ];
+
+    // 기본값 1.0에서는 가중치 구문을 붙이지 않는다
+    expect(buildCombinedCopyText(groups, details, settings, 'phrases', 1.0)).toBe(
+      'android, cyborg,\npaired swept-back black blade-shaped horns, forked cyan blade tip,',
+    );
+
+    // NAI 모드 + 가중치 0.7: 0.7::... ::, 형태
+    expect(buildCombinedCopyText(groups, details, settings, 'phrases', 0.7)).toBe(
+      'android, cyborg,\n0.7::paired swept-back black blade-shaped horns, forked cyan blade tip ::,',
+    );
+
+    // 마지막 쉼표 OFF + 가중치 1.3
+    expect(
+      buildVlmOnlyCopyText(details, { ...settings, trailingComma: false }, 'phrases', 1.3),
+    ).toBe('1.3::paired swept-back black blade-shaped horns, forked cyan blade tip ::');
+
+    // 문장형 + NAI 가중치 0.8
+    expect(buildVlmOnlyCopyText(details, settings, 'sentences', 0.8)).toBe(
+      '0.8::paired swept-back black blade-shaped horns. forked cyan blade tip. ::',
+    );
+
+    // 로컬(괄호 이스케이프 ON) 모드 + 가중치 0.7: 내부 괄호는 이스케이프 유지, 외곽은 (...:0.7),
+    expect(
+      buildVlmOnlyCopyText(
+        ['sheer sleeves (lace trim)', 'soft rim light'],
+        { ...settings, escapeParens: true },
+        'phrases',
+        0.7,
+      ),
+    ).toBe('(sheer sleeves \\(lace trim\\), soft rim light:0.7),');
+
+    // VLM 항목이 비어있으면 가중치가 1.0이 아니어도 빈 래퍼를 출력하지 않는다
+    expect(buildCombinedCopyText(groups, [], settings, 'phrases', 0.7)).toBe('android, cyborg,');
+    expect(buildVlmOnlyCopyText([], settings, 'phrases', 0.7)).toBe('');
   });
 });
