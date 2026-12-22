@@ -277,6 +277,8 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   preferredBackend: 'auto',
   previewHeight: PREVIEW_HEIGHT_DEFAULT,
   showPageQuickCopy: true,
+  showGelbooruSearchBar: true,
+  gelbooruInstantSearch: false,
   imageContextMenuMode: 'quick-copy',
 };
 

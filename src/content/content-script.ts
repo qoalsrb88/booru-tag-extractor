@@ -1,3 +1,4 @@
+import { initGelbooruSearchBar } from '../booru/gelbooru-search-bar';
 import { parseBooruDocument } from '../booru/parsers';
 import { initBooruQuickCopy } from '../booru/quick-copy';
 import type { FetchImageResponse, RuntimeMessage } from '../shared/messages';
@@ -227,6 +228,8 @@ if (!window.__BOORU_TAG_EXTRACTOR_LOADED__) {
 
   // Booru 사이트(포스트 상세 + 검색/목록 썸네일)에 퀵 복사 버튼 자동 주입
   initBooruQuickCopy({ showToast: showShadowToast });
+  // Gelbooru 목록/메인 페이지에 검색 퀵 필터 바 자동 주입
+  initGelbooruSearchBar({ showToast: showShadowToast });
 
   chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
     switch (message.type) {

@@ -172,6 +172,10 @@ export interface FormatSettings {
   previewHeight: number;
   /** Booru 웹사이트 내 퀵 복사 버튼 표시 여부 */
   showPageQuickCopy: boolean;
+  /** Gelbooru 검색 목록·홈 페이지 퀵 필터 바 표시 여부 */
+  showGelbooruSearchBar: boolean;
+  /** Gelbooru 퀵 필터 클릭 시 즉시 검색 실행 여부 */
+  gelbooruInstantSearch: boolean;
   /** 이미지 우클릭 컨텍스트 메뉴 모드 (기본값: 'quick-copy' 1뎁스 직통) */
   imageContextMenuMode: ImageContextMenuMode;
 }

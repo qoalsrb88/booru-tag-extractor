@@ -75,6 +75,14 @@ export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatS
       typeof raw.showPageQuickCopy === 'boolean'
         ? raw.showPageQuickCopy
         : DEFAULT_SETTINGS.showPageQuickCopy,
+    showGelbooruSearchBar:
+      typeof raw.showGelbooruSearchBar === 'boolean'
+        ? raw.showGelbooruSearchBar
+        : DEFAULT_SETTINGS.showGelbooruSearchBar,
+    gelbooruInstantSearch:
+      typeof raw.gelbooruInstantSearch === 'boolean'
+        ? raw.gelbooruInstantSearch
+        : DEFAULT_SETTINGS.gelbooruInstantSearch,
     imageContextMenuMode: isValidImageContextMenuMode(raw.imageContextMenuMode)
       ? raw.imageContextMenuMode
       : DEFAULT_SETTINGS.imageContextMenuMode,

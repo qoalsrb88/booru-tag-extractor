@@ -802,10 +802,12 @@ export function initBooruQuickCopy(
     if (!(node instanceof Element)) return false;
     return Boolean(
       node.id === STYLE_ID ||
+        node.id === '__bte-gelbooru-search-style' ||
         node.classList.contains('bte-post-inline') ||
         node.classList.contains('bte-post-bar') ||
         node.classList.contains('bte-card-bar') ||
-        node.closest?.('.bte-post-inline, .bte-post-bar, .bte-card-bar'),
+        node.classList.contains('bte-gb-bar') ||
+        node.closest?.('.bte-post-inline, .bte-post-bar, .bte-card-bar, .bte-gb-bar'),
     );
   }
 
