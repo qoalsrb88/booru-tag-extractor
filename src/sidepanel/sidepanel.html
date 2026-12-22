@@ -409,15 +409,22 @@
         </section>
 
         <section class="card">
-          <h2>5. Booru 퀵 복사 · 이미지 우클릭 메뉴</h2>
+          <h2>5. Booru 퀵 복사 · 검색 편의 · 우클릭 메뉴</h2>
           <p class="help-text">
             Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
-            아래에 원클릭 태그 복사 버튼을 표시합니다. (현재 프리셋·문법·블랙리스트 자동 반영)
+            아래에 원클릭 태그 복사 버튼을 표시하고, Gelbooru 검색 화면에 등급·정렬·점수 퀵 필터
+            바를 제공합니다.
           </p>
-          <label class="toggle-chip">
-            <input id="opt-page-quick-copy" type="checkbox" checked />
-            <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
-          </label>
+          <div class="advanced-format-row">
+            <label class="toggle-chip">
+              <input id="opt-page-quick-copy" type="checkbox" checked />
+              <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="opt-gelbooru-search-bar" type="checkbox" checked />
+              <span>Gelbooru 검색 퀵 필터 바 표시</span>
+            </label>
+          </div>
           <div class="field field-inline">
             <label for="select-context-menu-mode">이미지 우클릭 컨텍스트 메뉴</label>
             <select id="select-context-menu-mode">

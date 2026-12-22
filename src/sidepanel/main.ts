@@ -275,6 +275,7 @@ const dom = {
   copyCount: el<HTMLSpanElement>('copy-count'),
   btnCopy: el<HTMLButtonElement>('btn-copy'),
   optPageQuickCopy: el<HTMLInputElement>('opt-page-quick-copy'),
+  optGelbooruSearchBar: el<HTMLInputElement>('opt-gelbooru-search-bar'),
   selectContextMenuMode: el<HTMLSelectElement>('select-context-menu-mode'),
 
   scanSubtitle: el<HTMLParagraphElement>('scan-subtitle'),
@@ -1215,6 +1216,7 @@ function syncSettingsControls(): void {
   dom.wrapTrailingComma.classList.toggle('is-disabled', !isComma);
   dom.optUnderscore.checked = state.settings.replaceUnderscores;
   dom.optPageQuickCopy.checked = state.settings.showPageQuickCopy;
+  dom.optGelbooruSearchBar.checked = state.settings.showGelbooruSearchBar;
   dom.selectContextMenuMode.value = state.settings.imageContextMenuMode;
   applyPreviewHeight(state.settings.previewHeight);
   dom.selectBackend.value = state.settings.preferredBackend;
@@ -2377,6 +2379,16 @@ function bindEvents(): void {
       state.settings.showPageQuickCopy
         ? 'Booru 페이지 퀵 복사 버튼을 표시합니다.'
         : 'Booru 페이지 퀵 복사 버튼을 숨깁니다.',
+    );
+  });
+
+  dom.optGelbooruSearchBar.addEventListener('change', () => {
+    state.settings.showGelbooruSearchBar = dom.optGelbooruSearchBar.checked;
+    void saveSettings(state.settings);
+    showToast(
+      state.settings.showGelbooruSearchBar
+        ? 'Gelbooru 검색 퀵 필터 바를 표시합니다.'
+        : 'Gelbooru 검색 퀵 필터 바를 숨깁니다.',
     );
   });
 

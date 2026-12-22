@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GELBOORU_SEARCH_PREFS,
   DEFAULT_SETTINGS,
   PREVIEW_HEIGHT_DEFAULT,
   PREVIEW_HEIGHT_MAX,
@@ -7,7 +8,12 @@ import {
   STORAGE_KEYS,
 } from './constants';
 import { isValidExtractionPreset } from './presets';
-import type { FormatSettings, ImageContextMenuMode, PendingAction } from './types';
+import type {
+  FormatSettings,
+  GelbooruSearchPrefs,
+  ImageContextMenuMode,
+  PendingAction,
+} from './types';
 
 function isValidImageContextMenuMode(value: unknown): value is ImageContextMenuMode {
   return value === 'quick-copy' || value === 'sidepanel' || value === 'both';
@@ -75,6 +81,10 @@ export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatS
       typeof raw.showPageQuickCopy === 'boolean'
         ? raw.showPageQuickCopy
         : DEFAULT_SETTINGS.showPageQuickCopy,
+    showGelbooruSearchBar:
+      typeof raw.showGelbooruSearchBar === 'boolean'
+        ? raw.showGelbooruSearchBar
+        : DEFAULT_SETTINGS.showGelbooruSearchBar,
     imageContextMenuMode: isValidImageContextMenuMode(raw.imageContextMenuMode)
       ? raw.imageContextMenuMode
       : DEFAULT_SETTINGS.imageContextMenuMode,
@@ -101,6 +111,38 @@ export async function saveSettings(settings: FormatSettings): Promise<void> {
       ...settings,
       settingsVersion: SETTINGS_VERSION,
     },
+  });
+}
+
+export function mergeGelbooruSearchPrefs(
+  raw: Partial<GelbooruSearchPrefs> | undefined,
+): GelbooruSearchPrefs {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_GELBOORU_SEARCH_PREFS };
+  }
+  return {
+    instantSearch:
+      typeof raw.instantSearch === 'boolean'
+        ? raw.instantSearch
+        : DEFAULT_GELBOORU_SEARCH_PREFS.instantSearch,
+  };
+}
+
+export async function loadGelbooruSearchPrefs(): Promise<GelbooruSearchPrefs> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return { ...DEFAULT_GELBOORU_SEARCH_PREFS };
+  }
+  const result = await chrome.storage.local.get(STORAGE_KEYS.GELBOORU_SEARCH_PREFS);
+  const raw = result[STORAGE_KEYS.GELBOORU_SEARCH_PREFS] as
+    | Partial<GelbooruSearchPrefs>
+    | undefined;
+  return mergeGelbooruSearchPrefs(raw);
+}
+
+export async function saveGelbooruSearchPrefs(prefs: GelbooruSearchPrefs): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.GELBOORU_SEARCH_PREFS]: mergeGelbooruSearchPrefs(prefs),
   });
 }
 
