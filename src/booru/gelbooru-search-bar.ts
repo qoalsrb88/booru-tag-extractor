@@ -36,6 +36,21 @@ import { detectBooruSite, isBooruPostUrl } from './parsers';
 export const GELBOORU_SEARCH_BAR_STYLE_ID = '__bte-gelbooru-search-style';
 export const GELBOORU_SEARCH_BAR_CLASS = 'bte-gb-bar';
 const BAR_MARK_ATTR = 'data-bte-gb-bar';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICON_BOLT_PATH = 'M13 2 4.5 13.5h5.5L9 22l8.5-11.5H12L13 2z';
+const ICON_RESET_PATH =
+  'M12 5V2L7 6l5 4V7c3.31 0 6 2.69 6 6a6 6 0 0 1-6 6 6 6 0 0 1-5.65-4H4.26A8 8 0 0 0 12 21a8 8 0 0 0 8-8c0-4.42-3.58-8-8-8z';
+
+function createSvgIcon(doc: Document, pathData: string, className: string): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add(className);
+  const path = doc.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', pathData);
+  svg.appendChild(path);
+  return svg;
+}
 
 export type GelbooruSearchPageKind = 'list' | 'home';
 
@@ -151,54 +166,66 @@ function findMountAnchor(
   return null;
 }
 
+const CHEVRON_LIGHT_URL =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E\")";
+const CHEVRON_DARK_URL =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E\")";
+
 const SCOPED_STYLE_CSS = `
 .${GELBOORU_SEARCH_BAR_CLASS} {
-  display: flex;
+  --gb-h: 26px;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
   box-sizing: border-box;
-  padding: 7px 10px;
-  margin: 0 0 10px 0;
+  padding: 5px 8px;
+  margin: 0 0 12px 0;
   border-radius: 8px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif;
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 1;
+  text-align: left;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-layout="home"] {
-  max-width: 900px;
-  margin: 12px auto 4px auto;
+  --gb-h: 24px;
+  display: flex;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  padding: 4px 8px;
+  margin: 8px auto 2px auto;
   justify-content: center;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] {
   background: #f8fafc;
   color: #1e293b;
-  border: 1px solid #cbd5e1;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] {
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.92);
   color: #e2e8f0;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
 }
 
 .bte-gb-group {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .bte-gb-label {
   font-size: 11px;
-  font-weight: 700;
-  opacity: 0.72;
-  margin-right: 2px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  opacity: 0.65;
   user-select: none;
 }
 
@@ -206,30 +233,65 @@ const SCOPED_STYLE_CSS = `
   width: 1px;
   height: 16px;
   background: currentColor;
-  opacity: 0.16;
+  opacity: 0.14;
   flex-shrink: 0;
+}
+
+/* 연결된 세그먼트 컨트롤 (G|S|Q|E, 애니|AI|고화질) */
+.bte-gb-seg {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 6px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-seg {
+  border: 1px solid #d5dfe9;
+  background: #ffffff;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-seg {
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.bte-gb-seg > .bte-gb-chip {
+  border: none !important;
+  border-radius: 0 !important;
+  height: calc(var(--gb-h) - 2px);
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-seg > .bte-gb-chip + .bte-gb-chip {
+  border-left: 1px solid #e2e8f0 !important;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-seg > .bte-gb-chip + .bte-gb-chip {
+  border-left: 1px solid rgba(148, 163, 184, 0.2) !important;
 }
 
 .bte-gb-chip,
 .bte-gb-action-btn,
-.bte-gb-select {
-  height: 24px;
+.bte-gb-select,
+.bte-gb-instant {
+  height: var(--gb-h);
   box-sizing: border-box;
-  border-radius: 5px;
+  border-radius: 6px;
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .bte-gb-chip,
-.bte-gb-action-btn {
+.bte-gb-action-btn,
+.bte-gb-instant {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 0 7px;
+  gap: 4px;
+  padding: 0 8px;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
@@ -237,147 +299,201 @@ const SCOPED_STYLE_CSS = `
 
 .bte-gb-chip-rating {
   min-width: 28px;
-  padding: 0 6px;
+  padding: 0 7px;
+  font-weight: 600;
 }
 
 .bte-gb-select {
-  padding: 0 6px;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 22px 0 8px;
   cursor: pointer;
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 11px 11px;
+}
+
+.bte-gb-icon {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  flex-shrink: 0;
 }
 
 /* 라이트 테마 컨트롤 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-chip,
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-action-btn,
-.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select {
-  background: #ffffff;
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select,
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-instant {
+  background-color: #ffffff;
   color: #334155;
-  border: 1px solid #cbd5e1;
+  border: 1px solid #d5dfe9;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select {
+  background-image: ${CHEVRON_LIGHT_URL};
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-chip:hover,
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-action-btn:hover:not(:disabled),
-.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select:hover {
-  background: #f1f5f9;
-  border-color: #94a3b8;
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select:hover,
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-instant:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+  border-color: #b8c7d9;
 }
 
 /* 다크 테마 컨트롤 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-chip,
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-action-btn,
-.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select {
-  background: rgba(30, 41, 59, 0.92);
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select,
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-instant {
+  background-color: rgba(30, 41, 59, 0.9);
   color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select {
+  background-image: ${CHEVRON_DARK_URL};
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-chip:hover,
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-action-btn:hover:not(:disabled),
-.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select:hover {
-  background: rgba(51, 65, 85, 0.95);
-  border-color: rgba(148, 163, 184, 0.55);
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select:hover,
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-instant:hover {
+  background-color: rgba(51, 65, 85, 0.95);
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.48);
 }
 
-/* 3상태 강조: 포함(+) */
+/* 3상태 강조: 포함(+) — Gelbooru 브랜드 블루 계열 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-chip[data-state="include"] {
-  background: #dbeafe;
-  color: #1d4ed8;
-  border-color: #60a5fa;
+  background-color: #e6f0ff;
+  color: #0058cc;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-chip[data-state="include"] {
-  background: rgba(37, 99, 235, 0.3);
+  background-color: rgba(0, 111, 250, 0.28);
   color: #93c5fd;
-  border-color: #60a5fa;
+  font-weight: 600;
 }
 
 /* 3상태 강조: 제외(-) */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-chip[data-state="exclude"] {
-  background: #fee2e2;
+  background-color: #fef2f2;
   color: #b91c1c;
-  border-color: #f87171;
   text-decoration: line-through;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-chip[data-state="exclude"] {
-  background: rgba(220, 38, 38, 0.28);
+  background-color: rgba(220, 38, 38, 0.28);
   color: #fca5a5;
-  border-color: #f87171;
   text-decoration: line-through;
+  font-weight: 600;
 }
 
 /* SFW 프리셋 활성 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-chip[data-active="1"] {
-  background: #dcfce7;
-  color: #15803d;
-  border-color: #4ade80;
+  background-color: #ecfdf5;
+  color: #047857;
+  border-color: #6ee7b7;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-chip[data-active="1"] {
-  background: rgba(22, 163, 74, 0.28);
-  color: #86efac;
-  border-color: #4ade80;
+  background-color: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+  border-color: #34d399;
+  font-weight: 600;
 }
 
 /* 드롭다운 활성 상태 */
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-select[data-active="1"] {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border-color: #60a5fa;
+  background-color: #eff6ff;
+  color: #0058cc;
+  border-color: #93c5fd;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-select[data-active="1"] {
-  background: rgba(37, 99, 235, 0.25);
+  background-color: rgba(0, 111, 250, 0.22);
   color: #93c5fd;
   border-color: #60a5fa;
+  font-weight: 600;
 }
 
 .bte-gb-actions {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
 }
 
+/* 즉시 토글 필 (시각적으로 체크박스 숨기고 접근성·이벤트 100% 유지) */
 .bte-gb-instant {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  user-select: none;
-  padding: 0 4px;
+  position: relative;
+  padding: 0 8px 0 7px;
 }
 
 .bte-gb-instant input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
   margin: 0;
-  cursor: pointer;
+  pointer-events: none;
+}
+
+.bte-gb-instant:focus-within {
+  outline: 2px solid #006ffa;
+  outline-offset: 1px;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-instant[data-checked="1"] {
+  background-color: #e6f0ff;
+  color: #0058cc;
+  border-color: #93c5fd;
+  font-weight: 600;
+}
+
+.${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-instant[data-checked="1"] {
+  background-color: rgba(0, 111, 250, 0.28);
+  color: #93c5fd;
+  border-color: #60a5fa;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-btn-search[data-dirty="1"] {
-  background: #2563eb;
+  background-color: #006ffa;
   color: #ffffff;
-  border-color: #1d4ed8;
+  border-color: #005ce0;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="light"] .bte-gb-btn-search[data-dirty="1"]:hover {
-  background: #1d4ed8;
-  border-color: #1e40af;
+  background-color: #005ce0;
+  border-color: #004bb8;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-btn-search[data-dirty="1"] {
-  background: #3b82f6;
+  background-color: #2563eb;
   color: #ffffff;
   border-color: #60a5fa;
+  font-weight: 600;
 }
 
 .${GELBOORU_SEARCH_BAR_CLASS}[data-bte-theme="dark"] .bte-gb-btn-search[data-dirty="1"]:hover {
-  background: #2563eb;
+  background-color: #1d4ed8;
   border-color: #93c5fd;
 }
 
+.bte-gb-btn-reset {
+  padding: 0 7px;
+}
+
 .bte-gb-action-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
 }
 `;
@@ -446,9 +562,63 @@ export function initGelbooruSearchBar(
   let customSortOption: HTMLOptionElement | null = null;
   let selectScore: HTMLSelectElement | null = null;
   let customScoreOption: HTMLOptionElement | null = null;
+  let instantWrapEl: HTMLLabelElement | null = null;
   let chkInstant: HTMLInputElement | null = null;
   let btnSearch: HTMLButtonElement | null = null;
   let btnReset: HTMLButtonElement | null = null;
+
+  // 홈 페이지 하단 파란 푸터와 텍스트가 겹치지 않도록 조정한 조상 스타일 원복 목록
+  const homeSpacingBackups: Array<{
+    el: HTMLElement;
+    prop: 'height' | 'marginTop' | 'paddingTop';
+    prev: string;
+  }> = [];
+
+  function restoreHomeSpacing(): void {
+    while (homeSpacingBackups.length > 0) {
+      const item = homeSpacingBackups.pop()!;
+      item.el.style[item.prop] = item.prev;
+    }
+  }
+
+  function adjustHomeSpacing(mountedBar: HTMLElement): void {
+    restoreHomeSpacing();
+    if (pageKind !== 'home') return;
+    const win = doc.defaultView;
+    if (!win?.getComputedStyle) return;
+
+    const barHeight = Math.round(mountedBar.getBoundingClientRect().height) || 34;
+    const liftPx = Math.min(44, barHeight + 10);
+
+    let cur: HTMLElement | null = mountedBar.parentElement;
+    let lifted = false;
+    for (let depth = 0; depth < 3 && cur && cur !== doc.body && cur !== doc.documentElement; depth++) {
+      const cs = win.getComputedStyle(cur);
+
+      // 고정 높이로 인해 내부 텍스트(Terms of service 등)가 하단 푸터로 삐져나오면 자동 확장
+      if (cur.scrollHeight > cur.clientHeight + 2 && cs.height && cs.height !== 'auto') {
+        homeSpacingBackups.push({ el: cur, prop: 'height', prev: cur.style.height });
+        cur.style.height = 'auto';
+      }
+
+      // 상단 여백이 충분한 홈 래퍼(#static-index 등)는 바 높이만큼 위로 살짝 당겨 원위치 유지
+      if (!lifted) {
+        const mt = Number.parseFloat(cs.marginTop);
+        const pt = Number.parseFloat(cs.paddingTop);
+        if (Number.isFinite(mt) && mt >= liftPx + 8) {
+          homeSpacingBackups.push({ el: cur, prop: 'marginTop', prev: cur.style.marginTop });
+          cur.style.marginTop = `${Math.max(8, Math.round(mt - liftPx))}px`;
+          lifted = true;
+        } else if (Number.isFinite(pt) && pt >= liftPx + 8) {
+          homeSpacingBackups.push({ el: cur, prop: 'paddingTop', prev: cur.style.paddingTop });
+          cur.style.paddingTop = `${Math.max(8, Math.round(pt - liftPx))}px`;
+          lifted = true;
+        }
+      }
+
+      cur = cur.parentElement;
+    }
+  }
 
   /**
    * 사이트 자동완성 스크립트(.val() 등)가 이벤트 없이 검색창 값을 바꾼 경우까지
@@ -528,6 +698,9 @@ export function initGelbooruSearchBar(
 
     if (chkInstant) {
       chkInstant.checked = instantSearch;
+    }
+    if (instantWrapEl) {
+      instantWrapEl.dataset.checked = instantSearch ? '1' : '0';
     }
 
     const serialized = serializeGelbooruQuery(currentState).trim();
@@ -619,7 +792,7 @@ export function initGelbooruSearchBar(
     bar.setAttribute('role', 'region');
     bar.setAttribute('aria-label', 'Gelbooru 검색 퀵 필터 바');
 
-    // 1. 등급 그룹 (G / S / Q / E + SFW)
+    // 1. 등급 그룹 (G|S|Q|E 세그먼트 + SFW)
     const ratingGroup = doc.createElement('div');
     ratingGroup.className = 'bte-gb-group';
     const ratingLabel = doc.createElement('span');
@@ -627,6 +800,8 @@ export function initGelbooruSearchBar(
     ratingLabel.textContent = '등급';
     ratingGroup.appendChild(ratingLabel);
 
+    const ratingSeg = doc.createElement('div');
+    ratingSeg.className = 'bte-gb-seg';
     for (const r of GELBOORU_RATINGS) {
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -643,8 +818,9 @@ export function initGelbooruSearchBar(
         applyNextState(toggleRatingFilter(latest, r, 'exclude'), true);
       });
       ratingButtons.set(r, btn);
-      ratingGroup.appendChild(btn);
+      ratingSeg.appendChild(btn);
     }
+    ratingGroup.appendChild(ratingSeg);
 
     btnSfw = doc.createElement('button');
     btnSfw.type = 'button';
@@ -723,9 +899,9 @@ export function initGelbooruSearchBar(
     sep2.setAttribute('aria-hidden', 'true');
     bar.appendChild(sep2);
 
-    // 3. 실전 3종 필터 (애니 / AI / 고화질)
-    const quickGroup = doc.createElement('div');
-    quickGroup.className = 'bte-gb-group';
+    // 3. 실전 3종 필터 세그먼트 (애니 | AI | 고화질)
+    const quickSeg = doc.createElement('div');
+    quickSeg.className = 'bte-gb-seg';
     for (const item of GELBOORU_QUICK_TAGS) {
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -742,22 +918,31 @@ export function initGelbooruSearchBar(
         applyNextState(toggleQuickTagFilter(latest, item.id, 'exclude'), true);
       });
       quickTagButtons.set(item.id, btn);
-      quickGroup.appendChild(btn);
+      quickSeg.appendChild(btn);
     }
-    bar.appendChild(quickGroup);
+    bar.appendChild(quickSeg);
 
-    // 4. 우측 실행 컨트롤 (⚡즉시 / 검색 / 초기화)
+    const sep3 = doc.createElement('span');
+    sep3.className = 'bte-gb-sep';
+    sep3.setAttribute('aria-hidden', 'true');
+    bar.appendChild(sep3);
+
+    // 4. 실행 컨트롤 (즉시 토글 필 / 검색 / 초기화)
     const actions = doc.createElement('div');
     actions.className = 'bte-gb-actions';
 
-    const instantWrap = doc.createElement('label');
-    instantWrap.className = 'bte-gb-instant';
-    instantWrap.title = '켜면 필터를 누를 때마다 즉시 검색 페이지로 이동합니다';
+    instantWrapEl = doc.createElement('label');
+    instantWrapEl.className = 'bte-gb-instant';
+    instantWrapEl.dataset.checked = instantSearch ? '1' : '0';
+    instantWrapEl.title = '켜면 필터를 누를 때마다 즉시 검색 페이지로 이동합니다';
     chkInstant = doc.createElement('input');
     chkInstant.type = 'checkbox';
     chkInstant.checked = instantSearch;
     chkInstant.addEventListener('change', () => {
       instantSearch = Boolean(chkInstant?.checked);
+      if (instantWrapEl) {
+        instantWrapEl.dataset.checked = instantSearch ? '1' : '0';
+      }
       void saveSearchPrefsFn({ instantSearch }).catch(() => {
         // 저장 실패 시 현재 세션 상태만 유지
       });
@@ -767,10 +952,11 @@ export function initGelbooruSearchBar(
           : 'Gelbooru 퀵 필터: 조합 후 검색 버튼 모드',
       );
     });
+    const boltIcon = createSvgIcon(doc, ICON_BOLT_PATH, 'bte-gb-icon');
     const instantText = doc.createElement('span');
-    instantText.textContent = '⚡즉시';
-    instantWrap.append(chkInstant, instantText);
-    actions.appendChild(instantWrap);
+    instantText.textContent = '즉시';
+    instantWrapEl.append(chkInstant, boltIcon, instantText);
+    actions.appendChild(instantWrapEl);
 
     btnSearch = doc.createElement('button');
     btnSearch.type = 'button';
@@ -795,8 +981,11 @@ export function initGelbooruSearchBar(
     btnReset = doc.createElement('button');
     btnReset.type = 'button';
     btnReset.className = 'bte-gb-action-btn bte-gb-btn-reset';
-    btnReset.textContent = '초기화';
     btnReset.title = '일반 검색어는 유지하고 퀵 필터(등급·정렬·점수·애니/AI/고화질)만 해제합니다';
+    const resetIcon = createSvgIcon(doc, ICON_RESET_PATH, 'bte-gb-icon');
+    const resetText = doc.createElement('span');
+    resetText.textContent = '초기화';
+    btnReset.append(resetIcon, resetText);
     btnReset.addEventListener('click', (ev) => {
       ev.preventDefault();
       const latest = syncStateFromBoundInput();
@@ -809,6 +998,7 @@ export function initGelbooruSearchBar(
   }
 
   function removeBar(): void {
+    restoreHomeSpacing();
     unbindSearchInput();
     doc.querySelectorAll(`[${BAR_MARK_ATTR}="1"]`).forEach((el) => el.remove());
     barEl = null;
@@ -819,6 +1009,7 @@ export function initGelbooruSearchBar(
     customSortOption = null;
     selectScore = null;
     customScoreOption = null;
+    instantWrapEl = null;
     chkInstant = null;
     btnSearch = null;
     btnReset = null;
@@ -867,6 +1058,7 @@ export function initGelbooruSearchBar(
     barEl = buildBarElement(theme);
     anchor.target.insertAdjacentElement(anchor.position, barEl);
     syncUiFromState();
+    adjustHomeSpacing(barEl);
   }
 
   function isOwnMutationNode(node: Node): boolean {
