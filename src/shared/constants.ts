@@ -2,6 +2,7 @@ import type {
   ExtractionPresetId,
   ExtractionPresetMeta,
   FormatSettings,
+  GelbooruSearchPrefs,
   ModelPreset,
   SemanticLayoutSectionId,
   SemanticMainCategory,
@@ -278,8 +279,11 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   previewHeight: PREVIEW_HEIGHT_DEFAULT,
   showPageQuickCopy: true,
   showGelbooruSearchBar: true,
-  gelbooruInstantSearch: false,
   imageContextMenuMode: 'quick-copy',
+};
+
+export const DEFAULT_GELBOORU_SEARCH_PREFS: GelbooruSearchPrefs = {
+  instantSearch: false,
 };
 
 /** 밑줄을 공백으로 변환하면 안 되는 카오모지 태그 집합 (WD14/Danbooru 표준) */
@@ -313,6 +317,7 @@ export const UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 export const STORAGE_KEYS = {
   SETTINGS: 'booruTagExtractor.settings.v1',
+  GELBOORU_SEARCH_PREFS: 'booruTagExtractor.gelbooruSearchPrefs.v1',
   VLM_SETTINGS: 'booruTagExtractor.vlmSettings.v1',
   VLM_SECRETS: 'booruTagExtractor.vlmSecrets.v1',
   PENDING_ACTION: 'booruTagExtractor.pendingAction.v1',

@@ -1,7 +1,14 @@
-import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../shared/constants';
-import { loadSettings, mergeSettings, saveSettings } from '../shared/storage';
-import type { FormatSettings } from '../shared/types';
+import { DEFAULT_GELBOORU_SEARCH_PREFS, DEFAULT_SETTINGS, STORAGE_KEYS } from '../shared/constants';
 import {
+  loadGelbooruSearchPrefs,
+  loadSettings,
+  mergeGelbooruSearchPrefs,
+  mergeSettings,
+  saveGelbooruSearchPrefs,
+} from '../shared/storage';
+import type { FormatSettings, GelbooruSearchPrefs } from '../shared/types';
+import {
+  buildGelbooruSearchUrl,
   clearManagedFilters,
   GELBOORU_QUICK_TAGS,
   GELBOORU_RATING_META,
@@ -37,9 +44,10 @@ export interface GelbooruSearchBarOptions {
   url?: string;
   showToast?: (text: string) => void;
   loadSettingsFn?: () => Promise<FormatSettings>;
-  saveSettingsFn?: (settings: FormatSettings) => Promise<void>;
-  /** 테스트에서 실제 페이지 이동 대신 제출된 쿼리/URL을 가로챌 때 사용 */
-  submitQueryFn?: (query: string, form: HTMLFormElement | null) => void;
+  loadSearchPrefsFn?: () => Promise<GelbooruSearchPrefs>;
+  saveSearchPrefsFn?: (prefs: GelbooruSearchPrefs) => Promise<void>;
+  /** 테스트에서 실제 페이지 이동(location.assign) 대신 최종 검색 URL을 검증할 때 사용 */
+  navigateFn?: (targetUrl: string) => void;
 }
 
 export interface GelbooruSearchBarController {
@@ -416,11 +424,11 @@ export function initGelbooruSearchBar(
 
   const showToast = options.showToast ?? (() => {});
   const loadSettingsFn = options.loadSettingsFn ?? loadSettings;
-  const saveSettingsFn = options.saveSettingsFn ?? saveSettings;
+  const loadSearchPrefsFn = options.loadSearchPrefsFn ?? loadGelbooruSearchPrefs;
+  const saveSearchPrefsFn = options.saveSearchPrefsFn ?? saveGelbooruSearchPrefs;
 
-  let settings: FormatSettings = structuredClone(DEFAULT_SETTINGS);
-  let enabled = settings.showGelbooruSearchBar;
-  let instantSearch = settings.gelbooruInstantSearch;
+  let enabled = DEFAULT_SETTINGS.showGelbooruSearchBar;
+  let instantSearch = DEFAULT_GELBOORU_SEARCH_PREFS.instantSearch;
   let destroyed = false;
   let isWritingInput = false;
   let observer: MutationObserver | null = null;
@@ -441,6 +449,17 @@ export function initGelbooruSearchBar(
   let chkInstant: HTMLInputElement | null = null;
   let btnSearch: HTMLButtonElement | null = null;
   let btnReset: HTMLButtonElement | null = null;
+
+  /**
+   * 사이트 자동완성 스크립트(.val() 등)가 이벤트 없이 검색창 값을 바꾼 경우까지
+   * 안전하게 반영하기 위해 모든 액션 직전에 연결된 검색창의 현재 값을 재파싱한다.
+   */
+  function syncStateFromBoundInput(): GelbooruQueryState {
+    if (boundInput && boundInput.isConnected) {
+      currentState = parseGelbooruQuery(boundInput.value);
+    }
+    return currentState;
+  }
 
   function syncUiFromState(): void {
     if (!barEl) return;
@@ -463,11 +482,11 @@ export function initGelbooruSearchBar(
     }
 
     if (selectSort && customSortOption) {
-      if (currentState.customSort) {
+      if (currentState.customSorts.length > 0) {
         customSortOption.hidden = false;
         customSortOption.disabled = false;
         customSortOption.value = '__custom__';
-        customSortOption.textContent = `직접입력 (${currentState.customSort})`;
+        customSortOption.textContent = `직접입력 (${currentState.customSorts.join(' ')})`;
         selectSort.value = '__custom__';
         selectSort.dataset.active = '1';
       } else {
@@ -479,11 +498,11 @@ export function initGelbooruSearchBar(
     }
 
     if (selectScore && customScoreOption) {
-      if (currentState.customScore) {
+      if (currentState.customScores.length > 0) {
         customScoreOption.hidden = false;
         customScoreOption.disabled = false;
         customScoreOption.value = '__custom__';
-        customScoreOption.textContent = `직접입력 (${currentState.customScore})`;
+        customScoreOption.textContent = `직접입력 (${currentState.customScores.join(' ')})`;
         selectScore.value = '__custom__';
         selectScore.dataset.active = '1';
       } else {
@@ -523,37 +542,18 @@ export function initGelbooruSearchBar(
   }
 
   function submitQuery(query: string): void {
-    const form = boundInput?.closest('form') ?? null;
     appliedQuery = query;
     syncUiFromState();
 
-    if (options.submitQueryFn) {
-      options.submitQueryFn(query, form);
+    const targetUrl = buildGelbooruSearchUrl(getCurrentUrl(), query);
+    if (options.navigateFn) {
+      options.navigateFn(targetUrl);
       return;
-    }
-
-    if (form) {
-      // 새 필터로 검색할 때는 1페이지로 초기화
-      const pidInput = form.querySelector<HTMLInputElement>('input[name="pid"]');
-      if (pidInput) pidInput.value = '0';
-
-      if (typeof form.requestSubmit === 'function') {
-        form.requestSubmit();
-        return;
-      }
-      if (typeof form.submit === 'function') {
-        form.submit();
-        return;
-      }
     }
 
     const win = doc.defaultView;
     if (win?.location) {
-      const nextUrl = new URL('/index.php', getCurrentUrl());
-      nextUrl.searchParams.set('page', 'post');
-      nextUrl.searchParams.set('s', 'list');
-      nextUrl.searchParams.set('tags', query || 'all');
-      win.location.assign(nextUrl.toString());
+      win.location.assign(targetUrl);
     }
   }
 
@@ -561,7 +561,7 @@ export function initGelbooruSearchBar(
     currentState = next;
     const serialized = serializeGelbooruQuery(currentState);
 
-    if (boundInput && boundInput.value !== serialized) {
+    if (boundInput && boundInput.isConnected && boundInput.value !== serialized) {
       isWritingInput = true;
       try {
         boundInput.value = serialized;
@@ -591,14 +591,15 @@ export function initGelbooruSearchBar(
     boundInput = null;
   }
 
-  function bindSearchInput(input: HTMLInputElement | null): void {
-    if (boundInput === input) return;
+  function bindSearchInput(input: HTMLInputElement | null): boolean {
+    if (boundInput === input) return false;
     unbindSearchInput();
     boundInput = input;
     if (boundInput) {
       boundInput.addEventListener('input', handleSearchInputChange);
       boundInput.addEventListener('change', handleSearchInputChange);
     }
+    return true;
   }
 
   function buildBarElement(theme: 'light' | 'dark'): HTMLElement {
@@ -609,7 +610,7 @@ export function initGelbooruSearchBar(
     bar.className = GELBOORU_SEARCH_BAR_CLASS;
     bar.setAttribute(BAR_MARK_ATTR, '1');
     bar.dataset.bteTheme = theme;
-    bar.dataset.bteLayout = pageKind ?? 'list';
+    bar.dataset.bteLayout = pageKind;
     bar.setAttribute('role', 'region');
     bar.setAttribute('aria-label', 'Gelbooru 검색 퀵 필터 바');
 
@@ -628,11 +629,13 @@ export function initGelbooruSearchBar(
       btn.dataset.rating = r;
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
-        applyNextState(toggleRatingFilter(currentState, r, 'cycle'), true);
+        const latest = syncStateFromBoundInput();
+        applyNextState(toggleRatingFilter(latest, r, 'cycle'), true);
       });
       btn.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
-        applyNextState(toggleRatingFilter(currentState, r, 'exclude'), true);
+        const latest = syncStateFromBoundInput();
+        applyNextState(toggleRatingFilter(latest, r, 'exclude'), true);
       });
       ratingButtons.set(r, btn);
       ratingGroup.appendChild(btn);
@@ -646,7 +649,8 @@ export function initGelbooruSearchBar(
     btnSfw.title = '건전 필터 일괄 토글 (-rating:questionable -rating:explicit)';
     btnSfw.addEventListener('click', (ev) => {
       ev.preventDefault();
-      applyNextState(toggleSfwPreset(currentState), true);
+      const latest = syncStateFromBoundInput();
+      applyNextState(toggleSfwPreset(latest), true);
     });
     ratingGroup.appendChild(btnSfw);
     bar.appendChild(ratingGroup);
@@ -679,7 +683,8 @@ export function initGelbooruSearchBar(
 
     selectSort.addEventListener('change', () => {
       if (!selectSort || selectSort.value === '__custom__') return;
-      applyNextState(setSortFilter(currentState, selectSort.value as GelbooruSortKey), true);
+      const latest = syncStateFromBoundInput();
+      applyNextState(setSortFilter(latest, selectSort.value as GelbooruSortKey), true);
     });
     metaGroup.appendChild(selectSort);
 
@@ -702,7 +707,8 @@ export function initGelbooruSearchBar(
 
     selectScore.addEventListener('change', () => {
       if (!selectScore || selectScore.value === '__custom__') return;
-      applyNextState(setScoreFilter(currentState, selectScore.value as GelbooruScorePreset), true);
+      const latest = syncStateFromBoundInput();
+      applyNextState(setScoreFilter(latest, selectScore.value as GelbooruScorePreset), true);
     });
     metaGroup.appendChild(selectScore);
     bar.appendChild(metaGroup);
@@ -722,11 +728,13 @@ export function initGelbooruSearchBar(
       btn.dataset.quickTag = item.id;
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
-        applyNextState(toggleQuickTagFilter(currentState, item.id, 'cycle'), true);
+        const latest = syncStateFromBoundInput();
+        applyNextState(toggleQuickTagFilter(latest, item.id, 'cycle'), true);
       });
       btn.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
-        applyNextState(toggleQuickTagFilter(currentState, item.id, 'exclude'), true);
+        const latest = syncStateFromBoundInput();
+        applyNextState(toggleQuickTagFilter(latest, item.id, 'exclude'), true);
       });
       quickTagButtons.set(item.id, btn);
       quickGroup.appendChild(btn);
@@ -745,18 +753,9 @@ export function initGelbooruSearchBar(
     chkInstant.checked = instantSearch;
     chkInstant.addEventListener('change', () => {
       instantSearch = Boolean(chkInstant?.checked);
-      settings.gelbooruInstantSearch = instantSearch;
-      void (async () => {
-        try {
-          const latest = await loadSettingsFn();
-          if (destroyed) return;
-          latest.gelbooruInstantSearch = instantSearch;
-          settings = latest;
-          await saveSettingsFn(latest);
-        } catch {
-          // 저장 실패 시 현재 세션 상태만 유지
-        }
-      })();
+      void saveSearchPrefsFn({ instantSearch }).catch(() => {
+        // 저장 실패 시 현재 세션 상태만 유지
+      });
       showToast(
         instantSearch
           ? 'Gelbooru 퀵 필터: 클릭 즉시 검색 모드'
@@ -774,8 +773,9 @@ export function initGelbooruSearchBar(
     btnSearch.textContent = '검색';
     btnSearch.addEventListener('click', (ev) => {
       ev.preventDefault();
-      const serialized = serializeGelbooruQuery(currentState);
-      if (boundInput && boundInput.value !== serialized) {
+      const latest = syncStateFromBoundInput();
+      const serialized = serializeGelbooruQuery(latest);
+      if (boundInput && boundInput.isConnected && boundInput.value !== serialized) {
         isWritingInput = true;
         try {
           boundInput.value = serialized;
@@ -794,7 +794,8 @@ export function initGelbooruSearchBar(
     btnReset.title = '일반 검색어는 유지하고 퀵 필터(등급·정렬·점수·애니/AI/고화질)만 해제합니다';
     btnReset.addEventListener('click', (ev) => {
       ev.preventDefault();
-      applyNextState(clearManagedFilters(currentState), true);
+      const latest = syncStateFromBoundInput();
+      applyNextState(clearManagedFilters(latest), true);
     });
     actions.appendChild(btnReset);
 
@@ -827,10 +828,13 @@ export function initGelbooruSearchBar(
     if (!doc.body) return;
 
     const searchInput = findGelbooruSearchInput(doc);
-    bindSearchInput(searchInput);
+    const inputChanged = bindSearchInput(searchInput);
 
-    // 이미 연결되어 있으면 테마와 입력값 동기화만 확인
+    // 이미 연결되어 있으면 테마와 교체된 검색창 값 동기화
     if (barEl && barEl.isConnected) {
+      if (inputChanged && searchInput) {
+        currentState = parseGelbooruQuery(searchInput.value);
+      }
       barEl.dataset.bteTheme = detectPageTheme(doc);
       syncUiFromState();
       return;
@@ -912,16 +916,24 @@ export function initGelbooruSearchBar(
     areaName: string,
   ): void => {
     if (destroyed || areaName !== 'local') return;
-    const change = changes[STORAGE_KEYS.SETTINGS];
-    if (!change) return;
-    const next = mergeSettings(change.newValue as Partial<FormatSettings> | undefined);
-    const prevEnabled = enabled;
-    settings = next;
-    instantSearch = next.gelbooruInstantSearch;
-    if (next.showGelbooruSearchBar !== prevEnabled) {
-      setEnabled(next.showGelbooruSearchBar);
-    } else if (enabled) {
-      syncUiFromState();
+
+    const settingsChange = changes[STORAGE_KEYS.SETTINGS];
+    if (settingsChange) {
+      const next = mergeSettings(settingsChange.newValue as Partial<FormatSettings> | undefined);
+      if (next.showGelbooruSearchBar !== enabled) {
+        setEnabled(next.showGelbooruSearchBar);
+      }
+    }
+
+    const prefsChange = changes[STORAGE_KEYS.GELBOORU_SEARCH_PREFS];
+    if (prefsChange) {
+      const nextPrefs = mergeGelbooruSearchPrefs(
+        prefsChange.newValue as Partial<GelbooruSearchPrefs> | undefined,
+      );
+      instantSearch = nextPrefs.instantSearch;
+      if (enabled) {
+        syncUiFromState();
+      }
     }
   };
 
@@ -931,11 +943,13 @@ export function initGelbooruSearchBar(
 
   void (async () => {
     try {
-      const loaded = await loadSettingsFn();
+      const [loadedSettings, loadedPrefs] = await Promise.all([
+        loadSettingsFn(),
+        loadSearchPrefsFn(),
+      ]);
       if (destroyed) return;
-      settings = loaded;
-      instantSearch = loaded.gelbooruInstantSearch;
-      setEnabled(loaded.showGelbooruSearchBar);
+      instantSearch = loadedPrefs.instantSearch;
+      setEnabled(loadedSettings.showGelbooruSearchBar);
     } catch {
       if (destroyed) return;
       setEnabled(true);

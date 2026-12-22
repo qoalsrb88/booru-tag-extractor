@@ -2,7 +2,7 @@
  * Gelbooru 검색 쿼리 순수 파서 · 편집기 · 직렬화 모듈 (DOM 비의존)
  *
  * - 사용자가 입력한 일반 태그, 괄호 태그, 와일드카드, `{ tag1 ~ tag2 }` OR 그룹을 손상 없이 보존한다.
- * - 등급(`rating:`), 정렬(`sort:`), 점수(`score:`), 실전 3종(`animated`/`ai_generated`/`highres`)을
+ * - 등급(`rating:`), 정렬(`sort:`), 점수(`score:`), 실전 3종(`animated`/`ai-generated`/`highres`)을
  *   구조화된 상태로 관리하고, 출력 시 모호함 없는 공식 Gelbooru 문법(풀네임)으로 직렬화한다.
  */
 
@@ -22,21 +22,21 @@ export type GelbooruSortKey =
 
 export type GelbooruScorePreset = '' | '>=10' | '>=50' | '>=100';
 
-export type GelbooruQuickTagId = 'animated' | 'ai_generated' | 'highres';
+export type GelbooruQuickTagId = 'animated' | 'ai-generated' | 'highres';
 
 export interface GelbooruQueryState {
   /** 퀵 바가 관리하지 않는 일반 태그 · 괄호 태그 · `{ ~ }` OR 그룹 등 */
   baseTokens: string[];
-  /** 등급 4종 상태 */
+  /** 등급 4종 상태 (include는 최대 1개 불변식 유지) */
   ratings: Record<GelbooruRating, TriFilterState>;
   /** 정렬 프리셋 ('' = 최신순 기본) */
   sort: GelbooruSortKey;
-  /** 프리셋 외 사용자가 직접 입력한 sort:... 원문 토큰 */
-  customSort: string | null;
+  /** 프리셋 외 또는 복수 정렬 원문 토큰 보존 */
+  customSorts: string[];
   /** 점수 프리셋 ('' = 점수 전체) */
   score: GelbooruScorePreset;
-  /** 프리셋 외 사용자가 직접 입력한 score:... 원문 토큰 */
-  customScore: string | null;
+  /** 프리셋 외 또는 복수 점수 범위 원문 토큰 보존 (예: score:>=10 score:<=100) */
+  customScores: string[];
   /** 실전 3종 필터 태그 상태 */
   quickTags: Record<GelbooruQuickTagId, TriFilterState>;
 }
@@ -90,7 +90,7 @@ export const GELBOORU_QUICK_TAGS: readonly {
   description: string;
 }[] = [
   { id: 'animated', label: '애니', description: '움직이는 이미지/GIF/영상 (animated)' },
-  { id: 'ai_generated', label: 'AI', description: 'AI 생성 이미지 (ai_generated)' },
+  { id: 'ai-generated', label: 'AI', description: 'AI 생성 이미지 (ai-generated)' },
   { id: 'highres', label: '고화질', description: '고해상도 이미지 (highres)' },
 ] as const;
 
@@ -106,7 +106,12 @@ const RATING_ALIAS_MAP: Record<string, GelbooruRating> = {
   explicit: 'explicit',
 };
 
-const QUICK_TAG_SET = new Set<string>(GELBOORU_QUICK_TAGS.map((t) => t.id));
+const QUICK_TAG_ALIAS_MAP: Record<string, GelbooruQuickTagId> = {
+  animated: 'animated',
+  'ai-generated': 'ai-generated',
+  ai_generated: 'ai-generated',
+  highres: 'highres',
+};
 
 export function createEmptyQueryState(): GelbooruQueryState {
   return {
@@ -118,12 +123,12 @@ export function createEmptyQueryState(): GelbooruQueryState {
       explicit: 'off',
     },
     sort: '',
-    customSort: null,
+    customSorts: [],
     score: '',
-    customScore: null,
+    customScores: [],
     quickTags: {
       animated: 'off',
-      ai_generated: 'off',
+      'ai-generated': 'off',
       highres: 'off',
     },
   };
@@ -178,7 +183,9 @@ export function tokenizeGelbooruQuery(raw: string): string[] {
   return tokens;
 }
 
-function parseRatingToken(token: string): { rating: GelbooruRating; state: 'include' | 'exclude' } | null {
+function parseRatingToken(
+  token: string,
+): { rating: GelbooruRating; state: 'include' | 'exclude' } | null {
   const lower = token.toLowerCase();
   const isNeg = lower.startsWith('-rating:');
   const isPos = lower.startsWith('rating:');
@@ -192,7 +199,7 @@ function parseRatingToken(token: string): { rating: GelbooruRating; state: 'incl
 
 function parseSortToken(
   token: string,
-): { preset: GelbooruSortKey; custom: string | null } | null {
+): { preset: GelbooruSortKey | null; raw: string } | null {
   const lower = token.toLowerCase();
   if (!lower.startsWith('sort:')) return null;
   const body = lower.slice('sort:'.length);
@@ -201,42 +208,42 @@ function parseSortToken(
   switch (body) {
     case 'id':
     case 'id:desc':
-      return { preset: '', custom: null };
+      return { preset: '', raw: token };
     case 'id:asc':
-      return { preset: 'id:asc', custom: null };
+      return { preset: 'id:asc', raw: token };
     case 'score':
     case 'score:desc':
-      return { preset: 'score:desc', custom: null };
+      return { preset: 'score:desc', raw: token };
     case 'score:asc':
-      return { preset: 'score:asc', custom: null };
+      return { preset: 'score:asc', raw: token };
     case 'updated':
     case 'updated:desc':
-      return { preset: 'updated:desc', custom: null };
+      return { preset: 'updated:desc', raw: token };
     case 'random':
-      return { preset: 'random', custom: null };
+      return { preset: 'random', raw: token };
     case 'width':
     case 'width:desc':
-      return { preset: 'width:desc', custom: null };
+      return { preset: 'width:desc', raw: token };
     case 'height':
     case 'height:desc':
-      return { preset: 'height:desc', custom: null };
+      return { preset: 'height:desc', raw: token };
     default:
-      return { preset: '', custom: token };
+      return { preset: null, raw: token };
   }
 }
 
 function parseScoreToken(
   token: string,
-): { preset: GelbooruScorePreset; custom: string | null } | null {
+): { preset: GelbooruScorePreset | null; raw: string } | null {
   const lower = token.toLowerCase();
   if (!lower.startsWith('score:')) return null;
   const body = lower.slice('score:'.length);
   if (!body) return null;
 
   if (body === '>=10' || body === '>=50' || body === '>=100') {
-    return { preset: body, custom: null };
+    return { preset: body, raw: token };
   }
-  return { preset: '', custom: token };
+  return { preset: null, raw: token };
 }
 
 function parseQuickTagToken(
@@ -245,19 +252,25 @@ function parseQuickTagToken(
   const lower = token.toLowerCase();
   const isNeg = lower.startsWith('-');
   const tagName = isNeg ? lower.slice(1) : lower;
-  if (!QUICK_TAG_SET.has(tagName)) return null;
+  const mapped = QUICK_TAG_ALIAS_MAP[tagName];
+  if (!mapped) return null;
   return {
-    id: tagName as GelbooruQuickTagId,
+    id: mapped,
     state: isNeg ? 'exclude' : 'include',
   };
 }
 
 /**
  * Gelbooru 검색창 문자열을 구조화된 상태로 파싱한다.
+ * - 복수 포함 등급이 입력된 경우에도 마지막 포함 등급 1개만 유지해 단일 포함 불변식을 지킨다.
+ * - 복수 `score:` (예: `score:>=10 score:<=100`) / 복수 `sort:` 토큰은 모두 원문 배열에 보존한다.
  */
 export function parseGelbooruQuery(raw: string): GelbooruQueryState {
   const state = createEmptyQueryState();
   const tokens = tokenizeGelbooruQuery(raw);
+
+  const rawSortHits: Array<{ preset: GelbooruSortKey | null; raw: string }> = [];
+  const rawScoreHits: Array<{ preset: GelbooruScorePreset | null; raw: string }> = [];
 
   for (const token of tokens) {
     // 중괄호 OR 그룹은 원문 그대로 보존한다
@@ -268,21 +281,26 @@ export function parseGelbooruQuery(raw: string): GelbooruQueryState {
 
     const ratingHit = parseRatingToken(token);
     if (ratingHit) {
+      if (ratingHit.state === 'include') {
+        for (const r of GELBOORU_RATINGS) {
+          if (state.ratings[r] === 'include') {
+            state.ratings[r] = 'off';
+          }
+        }
+      }
       state.ratings[ratingHit.rating] = ratingHit.state;
       continue;
     }
 
     const sortHit = parseSortToken(token);
     if (sortHit) {
-      state.sort = sortHit.preset;
-      state.customSort = sortHit.custom;
+      rawSortHits.push(sortHit);
       continue;
     }
 
     const scoreHit = parseScoreToken(token);
     if (scoreHit) {
-      state.score = scoreHit.preset;
-      state.customScore = scoreHit.custom;
+      rawScoreHits.push(scoreHit);
       continue;
     }
 
@@ -295,6 +313,20 @@ export function parseGelbooruQuery(raw: string): GelbooruQueryState {
     state.baseTokens.push(token);
   }
 
+  // 정렬 토큰: 단일 프리셋이면 preset으로, 그 외(비표준 또는 복수)는 customSorts로 모두 보존
+  if (rawSortHits.length === 1 && rawSortHits[0].preset !== null) {
+    state.sort = rawSortHits[0].preset;
+  } else if (rawSortHits.length > 0) {
+    state.customSorts = rawSortHits.map((h) => h.raw);
+  }
+
+  // 점수 토큰: 단일 프리셋이면 preset으로, 그 외(커스텀 또는 범위 2개+)는 customScores로 모두 보존
+  if (rawScoreHits.length === 1 && rawScoreHits[0].preset !== null) {
+    state.score = rawScoreHits[0].preset;
+  } else if (rawScoreHits.length > 0) {
+    state.customScores = rawScoreHits.map((h) => h.raw);
+  }
+
   return state;
 }
 
@@ -303,9 +335,9 @@ function cloneState(state: GelbooruQueryState): GelbooruQueryState {
     baseTokens: [...state.baseTokens],
     ratings: { ...state.ratings },
     sort: state.sort,
-    customSort: state.customSort,
+    customSorts: [...state.customSorts],
     score: state.score,
-    customScore: state.customScore,
+    customScores: [...state.customScores],
     quickTags: { ...state.quickTags },
   };
 }
@@ -386,29 +418,29 @@ export function toggleSfwPreset(state: GelbooruQueryState): GelbooruQueryState {
   return next;
 }
 
-/** 정렬 변경 (사용자 직접 입력 customSort도 함께 교체) */
+/** 정렬 변경 (사용자 직접 입력 customSorts도 함께 교체) */
 export function setSortFilter(
   state: GelbooruQueryState,
   sort: GelbooruSortKey,
 ): GelbooruQueryState {
   const next = cloneState(state);
   next.sort = sort;
-  next.customSort = null;
+  next.customSorts = [];
   return next;
 }
 
-/** 점수 필터 변경 (사용자 직접 입력 customScore도 함께 교체) */
+/** 점수 필터 변경 (사용자 직접 입력 customScores도 함께 교체) */
 export function setScoreFilter(
   state: GelbooruQueryState,
   score: GelbooruScorePreset,
 ): GelbooruQueryState {
   const next = cloneState(state);
   next.score = score;
-  next.customScore = null;
+  next.customScores = [];
   return next;
 }
 
-/** 실전 3종 태그(animated, ai_generated, highres) 3상태 토글 */
+/** 실전 3종 태그(animated, ai-generated, highres) 3상태 토글 */
 export function toggleQuickTagFilter(
   state: GelbooruQueryState,
   id: GelbooruQuickTagId,
@@ -440,8 +472,8 @@ export function hasActiveManagedFilters(state: GelbooruQueryState): boolean {
   for (const r of GELBOORU_RATINGS) {
     if (state.ratings[r] !== 'off') return true;
   }
-  if (state.sort !== '' || state.customSort !== null) return true;
-  if (state.score !== '' || state.customScore !== null) return true;
+  if (state.sort !== '' || state.customSorts.length > 0) return true;
+  if (state.score !== '' || state.customScores.length > 0) return true;
   for (const item of GELBOORU_QUICK_TAGS) {
     if (state.quickTags[item.id] !== 'off') return true;
   }
@@ -462,14 +494,14 @@ export function serializeGelbooruQuery(state: GelbooruQueryState): string {
     else if (mode === 'exclude') managed.push(`-rating:${r}`);
   }
 
-  if (state.customSort) {
-    managed.push(state.customSort);
+  if (state.customSorts.length > 0) {
+    managed.push(...state.customSorts);
   } else if (state.sort) {
     managed.push(`sort:${state.sort}`);
   }
 
-  if (state.customScore) {
-    managed.push(state.customScore);
+  if (state.customScores.length > 0) {
+    managed.push(...state.customScores);
   } else if (state.score) {
     managed.push(`score:${state.score}`);
   }
@@ -485,4 +517,18 @@ export function serializeGelbooruQuery(state: GelbooruQueryState): string {
   const base = isOnlyAllPlaceholder && managed.length > 0 ? [] : state.baseTokens;
 
   return [...base, ...managed].join(' ');
+}
+
+/**
+ * Gelbooru 검색 목록 URL(`/index.php?page=post&s=list&tags=...`)을 명시적으로 생성한다.
+ * - `pid`를 포함하지 않아 새 필터 적용 시 항상 1페이지부터 표시한다.
+ * - GET 폼 action 쿼리 증발이나 POST submitter name 누락에 영향받지 않는다.
+ */
+export function buildGelbooruSearchUrl(currentUrl: string, query: string): string {
+  const nextUrl = new URL('/index.php', currentUrl);
+  nextUrl.searchParams.set('page', 'post');
+  nextUrl.searchParams.set('s', 'list');
+  const trimmed = query.trim();
+  nextUrl.searchParams.set('tags', trimmed || 'all');
+  return nextUrl.toString();
 }
