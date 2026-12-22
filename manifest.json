@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Booru Tag Extractor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Danbooru·Gelbooru 등 Booru 원본 태그 자동 추출 및 브라우저 내장 ONNX WebGPU/WASM 로컬 AI 이미지 태거",
   "icons": {
     "16": "icons/icon-16.png",
