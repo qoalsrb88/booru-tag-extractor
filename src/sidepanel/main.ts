@@ -92,6 +92,7 @@ import {
   type VlmEnrichResult,
   type VlmMaxDimension,
   type VlmProviderId,
+  type VlmReasoningEffort,
   type VlmSecrets,
   type VlmSettings,
   type VlmStyle,
@@ -319,6 +320,7 @@ const dom = {
   selectVlmStyle: el<HTMLSelectElement>('select-vlm-style'),
   selectVlmDepth: el<HTMLSelectElement>('select-vlm-depth'),
   selectVlmMaxDim: el<HTMLSelectElement>('select-vlm-max-dim'),
+  selectVlmReasoning: el<HTMLSelectElement>('select-vlm-reasoning'),
   textareaVlmCustom: el<HTMLTextAreaElement>('textarea-vlm-custom'),
   vlmFallbackHint: el<HTMLParagraphElement>('vlm-fallback-hint'),
 
@@ -1334,6 +1336,7 @@ function syncVlmSettingsUi(): void {
   dom.selectVlmStyle.value = state.vlmSettings.style;
   dom.selectVlmDepth.value = state.vlmSettings.depth;
   dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
+  dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
   dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
   updateVlmStatusPillsAndHints();
   renderTargetCard();
@@ -2698,6 +2701,11 @@ function bindEvents(): void {
     void patchVlmPreferences({ maxDimension: state.vlmSettings.maxDimension });
   });
 
+  dom.selectVlmReasoning.addEventListener('change', () => {
+    state.vlmSettings.reasoningEffort = dom.selectVlmReasoning.value as VlmReasoningEffort;
+    void patchVlmPreferences({ reasoningEffort: state.vlmSettings.reasoningEffort });
+  });
+
   dom.textareaVlmCustom.addEventListener('change', () => {
     state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
     void patchVlmPreferences({ customInstruction: state.vlmSettings.customInstruction });
@@ -2720,6 +2728,7 @@ function bindEvents(): void {
         dom.selectVlmStyle.value = state.vlmSettings.style;
         dom.selectVlmDepth.value = state.vlmSettings.depth;
         dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
+        dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
         if (document.activeElement !== dom.textareaVlmCustom) {
           dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
         }

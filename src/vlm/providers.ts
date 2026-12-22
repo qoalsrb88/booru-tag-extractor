@@ -5,6 +5,7 @@ import {
   VLM_PROVIDER_METAS,
   VlmError,
   type VlmProviderId,
+  type VlmReasoningEffort,
 } from './types';
 
 export interface ProviderCallConfig {
@@ -12,9 +13,46 @@ export interface ProviderCallConfig {
   baseUrl: string;
   model: string;
   apiKey?: string;
+  reasoningEffort?: VlmReasoningEffort;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
+
+type UnsupportedParamKey =
+  | 'response_format'
+  | 'temperature'
+  | 'reasoning_effort'
+  | 'thinking_config';
+
+/** 세션 동안 모델별 미지원 파라미터를 기억해 매 요청마다 반복 400 왕복을 방지한다 (키 미포함). */
+const unsupportedParamsByEndpoint = new Map<string, Set<UnsupportedParamKey>>();
+
+function endpointCapKey(provider: VlmProviderId, baseUrl: string, model: string): string {
+  return `${provider}::${baseUrl}::${model}`;
+}
+
+function isParamUnsupported(key: string, param: UnsupportedParamKey): boolean {
+  return unsupportedParamsByEndpoint.get(key)?.has(param) ?? false;
+}
+
+function markParamUnsupported(key: string, param: UnsupportedParamKey): void {
+  let set = unsupportedParamsByEndpoint.get(key);
+  if (!set) {
+    set = new Set();
+    unsupportedParamsByEndpoint.set(key, set);
+  }
+  set.add(param);
+}
+
+export function clearProviderCapabilityCache(): void {
+  unsupportedParamsByEndpoint.clear();
+}
+
+const GEMINI_THINKING_BUDGETS: Record<Exclude<VlmReasoningEffort, 'auto'>, number> = {
+  low: 1024,
+  medium: 4096,
+  high: 12288,
+};
 
 export interface ProviderRawResponse {
   text: string;
@@ -206,47 +244,66 @@ async function callGeminiVision(
   const { baseUrl, model, apiKey } = validateConfig(config);
   const fetchFn = config.fetchImpl ?? fetch;
   const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+  const capKey = endpointCapKey(config.provider, baseUrl, model);
+  const effort = config.reasoningEffort ?? 'auto';
+  let withThinking = effort !== 'auto' && !isParamUnsupported(capKey, 'thinking_config');
 
-  const body = {
-    systemInstruction: {
-      parts: [{ text: prompts.systemPrompt }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: image.mimeType,
-              data: image.base64,
-            },
-          },
-          { text: prompts.userPrompt },
-        ],
+  const sendGeminiRequest = async () => {
+    const body = {
+      systemInstruction: {
+        parts: [{ text: prompts.systemPrompt }],
       },
-    ],
-    generationConfig: {
-      temperature: 0.3,
-      responseMimeType: 'application/json',
-      responseSchema: GEMINI_RESPONSE_SCHEMA,
-    },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: image.mimeType,
+                data: image.base64,
+              },
+            },
+            { text: prompts.userPrompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.3,
+        responseMimeType: 'application/json',
+        responseSchema: GEMINI_RESPONSE_SCHEMA,
+        ...(withThinking && effort !== 'auto'
+          ? { thinkingConfig: { thinkingBudget: GEMINI_THINKING_BUDGETS[effort] } }
+          : {}),
+      },
+    };
+
+    try {
+      const res = await fetchFn(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: config.signal,
+      });
+      const rawBody = await res.text();
+      return { res, rawBody };
+    } catch (err) {
+      throw wrapNetworkError(err, config.provider);
+    }
   };
 
-  let res: Response;
-  let rawBody: string;
-  try {
-    res = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: config.signal,
-    });
-    rawBody = await res.text();
-  } catch (err) {
-    throw wrapNetworkError(err, config.provider);
+  let { res, rawBody } = await sendGeminiRequest();
+  if (
+    !res.ok &&
+    withThinking &&
+    (res.status === 400 || res.status === 422) &&
+    /thinking|thinkingConfig|thinkingBudget/i.test(rawBody)
+  ) {
+    withThinking = false;
+    markParamUnsupported(capKey, 'thinking_config');
+    ({ res, rawBody } = await sendGeminiRequest());
   }
 
   if (!res.ok) {
@@ -341,10 +398,17 @@ async function callOpenAiCompatibleVision(
   const fetchFn = config.fetchImpl ?? fetch;
   const endpoint = `${baseUrl}/chat/completions`;
   const headers = buildOpenAiHeaders(config.provider, apiKey);
+  const capKey = endpointCapKey(config.provider, baseUrl, model);
+  const effort = config.reasoningEffort ?? 'auto';
 
-  const makePayload = (opts: { withJsonFormat: boolean; withTemperature: boolean }) => ({
+  const makePayload = (opts: {
+    withJsonFormat: boolean;
+    withTemperature: boolean;
+    withReasoningEffort: boolean;
+  }) => ({
     model,
     ...(opts.withTemperature ? { temperature: 0.3 } : {}),
+    ...(opts.withReasoningEffort && effort !== 'auto' ? { reasoning_effort: effort } : {}),
     ...(opts.withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
     messages: [
       { role: 'system', content: prompts.systemPrompt },
@@ -364,17 +428,22 @@ async function callOpenAiCompatibleVision(
   });
 
   let withJsonFormat =
-    config.provider === 'openai' ||
-    config.provider === 'openrouter' ||
-    config.provider === 'ollama';
-  let withTemperature = true;
+    (config.provider === 'openai' ||
+      config.provider === 'openrouter' ||
+      config.provider === 'ollama') &&
+    !isParamUnsupported(capKey, 'response_format');
+  let withTemperature = !isParamUnsupported(capKey, 'temperature');
+  let withReasoningEffort =
+    effort !== 'auto' && !isParamUnsupported(capKey, 'reasoning_effort');
 
   const sendRequest = async () => {
     try {
       const res = await fetchFn(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify(makePayload({ withJsonFormat, withTemperature })),
+        body: JSON.stringify(
+          makePayload({ withJsonFormat, withTemperature, withReasoningEffort }),
+        ),
         signal: config.signal,
       });
       const rawBody = await res.text();
@@ -385,18 +454,26 @@ async function callOpenAiCompatibleVision(
   };
 
   let { res, rawBody } = await sendRequest();
-  for (let attempt = 0; attempt < 2 && !res.ok && (res.status === 400 || res.status === 422); attempt += 1) {
+  for (let attempt = 0; attempt < 3 && !res.ok && (res.status === 400 || res.status === 422); attempt += 1) {
     let adjusted = false;
     if (withJsonFormat && /response_format|json_object/i.test(rawBody)) {
       withJsonFormat = false;
+      markParamUnsupported(capKey, 'response_format');
       adjusted = true;
     }
     if (withTemperature && /temperature/i.test(rawBody)) {
       withTemperature = false;
+      markParamUnsupported(capKey, 'temperature');
+      adjusted = true;
+    }
+    if (withReasoningEffort && /reasoning_effort|reasoning/i.test(rawBody)) {
+      withReasoningEffort = false;
+      markParamUnsupported(capKey, 'reasoning_effort');
       adjusted = true;
     }
     if (!adjusted && withJsonFormat && /unsupported/i.test(rawBody)) {
       withJsonFormat = false;
+      markParamUnsupported(capKey, 'response_format');
       adjusted = true;
     }
     if (!adjusted) break;

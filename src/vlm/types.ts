@@ -11,6 +11,7 @@ export type VlmProviderId =
 export type VlmStyle = 'phrases' | 'sentences';
 export type VlmDepth = 'concise' | 'standard' | 'detailed';
 export type VlmMaxDimension = 768 | 1024 | 1536;
+export type VlmReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
 
 export type VlmDetailCategory =
   | 'appearance'
@@ -54,6 +55,7 @@ export interface VlmSettings {
   style: VlmStyle;
   depth: VlmDepth;
   maxDimension: VlmMaxDimension;
+  reasoningEffort: VlmReasoningEffort;
   customInstruction: string;
 }
 
@@ -256,5 +258,6 @@ export const DEFAULT_VLM_SETTINGS: VlmSettings = {
   style: 'phrases',
   depth: 'standard',
   maxDimension: 1024,
+  reasoningEffort: 'auto',
   customInstruction: '',
 };

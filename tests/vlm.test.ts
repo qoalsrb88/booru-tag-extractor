@@ -1,8 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { VlmClient } from '../src/vlm/client';
 import { computeScaledDimensions, parseBase64DataUrl } from '../src/vlm/image-prepare';
 import { buildVlmPrompts, parseVlmDetailsResponse } from '../src/vlm/prompt-builder';
-import { callVlmVision, listVlmModels, testVlmConnection } from '../src/vlm/providers';
+import {
+  callVlmVision,
+  clearProviderCapabilityCache,
+  listVlmModels,
+  testVlmConnection,
+} from '../src/vlm/providers';
 import {
   findConfiguredLocalFallbackProvider,
   isInsecureRemoteHttpUrl,
@@ -204,6 +209,10 @@ describe('VLM 프롬프트 빌더 및 응답 파서', () => {
 });
 
 describe('VLM 프로바이더 어댑터 및 클라이언트 캐시', () => {
+  beforeEach(() => {
+    clearProviderCapabilityCache();
+  });
+
   it('Gemini 요청 시 키를 URL이 아닌 x-goog-api-key 헤더로 전달하고 SAFETY 차단을 refusal로 분류한다', async () => {
     const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
@@ -458,5 +467,136 @@ describe('VLM 프로바이더 어댑터 및 클라이언트 캐시', () => {
         ),
       }),
     ).rejects.toMatchObject({ code: 'refusal' });
+  });
+
+  it('추론 강도(reasoningEffort) 전달·미지원 파라미터 자동 폴백/세션 캐시·캐시 키 분리를 정확히 수행한다', async () => {
+    // 1) OpenAI 추론 모델(gpt-6.3-astra 등): reasoning_effort: 'low' 전달 + temperature 400 시 1회 폴백 후 다음 요청부터 400 없이 생략
+    let openAiCalls = 0;
+    const openAiFetch = vi.fn<typeof fetch>(async (_u, init) => {
+      openAiCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (openAiCalls === 1) {
+        expect(body.reasoning_effort).toBe('low');
+        expect(body.temperature).toBe(0.3);
+        return new Response(
+          JSON.stringify({ error: { message: "Unsupported value: 'temperature'" } }),
+          { status: 400 },
+        );
+      }
+      expect(body.temperature).toBeUndefined();
+      expect(body.reasoning_effort).toBe(openAiCalls === 2 ? 'low' : 'medium');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  details: [{ category: 'outfit', text: 'matte velvet collar with gold clasp' }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = new VlmClient({ fetchImpl: openAiFetch });
+    const lowSettings = mergeVlmSettings({
+      activeProvider: 'openai',
+      reasoningEffort: 'low',
+      profiles: {
+        ...DEFAULT_VLM_SETTINGS.profiles,
+        openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra' },
+      },
+    });
+    const secrets = { openai: 'sk-test-astra-999' };
+
+    const first = await client.enrich(
+      {
+        imageDataUrl: SAMPLE_PNG_DATA_URL,
+        anchorTags: ['1girl'],
+        extractionPreset: 'character-design',
+        includeDesignProps: false,
+      },
+      lowSettings,
+      secrets,
+    );
+    expect(first.fromCache).toBe(false);
+    expect(openAiCalls).toBe(2);
+
+    // reasoningEffort를 medium으로 바꾸면 캐시 미스 + temperature는 이미 미지원 캐시되어 1회 호출로 즉시 성공
+    const medSettings = mergeVlmSettings({ ...lowSettings, reasoningEffort: 'medium' });
+    const second = await client.enrich(
+      {
+        imageDataUrl: SAMPLE_PNG_DATA_URL,
+        anchorTags: ['1girl'],
+        extractionPreset: 'character-design',
+        includeDesignProps: false,
+      },
+      medSettings,
+      secrets,
+    );
+    expect(second.fromCache).toBe(false);
+    expect(openAiCalls).toBe(3);
+
+    // 2) Gemini: reasoningEffort 지정 시 thinkingConfig 전달, 미지원 400 시 자동 생략 재시도
+    let geminiCalls = 0;
+    const geminiFetch = vi.fn<typeof fetch>(async (_u, init) => {
+      geminiCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+      };
+      if (geminiCalls === 1) {
+        expect(body.generationConfig?.thinkingConfig?.thinkingBudget).toBe(1024);
+        return new Response(
+          JSON.stringify({ error: { message: 'thinkingConfig is not supported for this model' } }),
+          { status: 400 },
+        );
+      }
+      expect(body.generationConfig?.thinkingConfig).toBeUndefined();
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      details: [{ category: 'lighting', text: 'soft rim light on bangs' }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const gemRes = await callVlmVision(
+      {
+        provider: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        model: 'gemini-2.0-flash',
+        apiKey: 'secret-gem-123456',
+        reasoningEffort: 'low',
+        fetchImpl: geminiFetch,
+      },
+      { systemPrompt: 'sys', userPrompt: 'usr' },
+      {
+        base64: 'AAAA',
+        mimeType: 'image/jpeg',
+        width: 64,
+        height: 64,
+        originalBytes: 3,
+        preparedBytes: 3,
+      },
+    );
+    expect(gemRes.text).toContain('soft rim light on bangs');
+    expect(geminiCalls).toBe(2);
   });
 });

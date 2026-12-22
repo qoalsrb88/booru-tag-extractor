@@ -7,6 +7,7 @@ import {
   type VlmMaxDimension,
   type VlmProviderId,
   type VlmProviderProfile,
+  type VlmReasoningEffort,
   type VlmSecrets,
   type VlmSettings,
   type VlmStyle,
@@ -26,6 +27,10 @@ function isValidDepth(value: unknown): value is VlmDepth {
 
 function isValidMaxDimension(value: unknown): value is VlmMaxDimension {
   return value === 768 || value === 1024 || value === 1536;
+}
+
+function isValidReasoningEffort(value: unknown): value is VlmReasoningEffort {
+  return value === 'auto' || value === 'low' || value === 'medium' || value === 'high';
 }
 
 /** http/https 스킴 및 기본 형식 검증. 쿼리·프래그먼트·자격증명 URL은 차단한다. */
@@ -99,6 +104,9 @@ export function mergeVlmSettings(raw: Partial<VlmSettings> | undefined): VlmSett
     maxDimension: isValidMaxDimension(raw.maxDimension)
       ? raw.maxDimension
       : DEFAULT_VLM_SETTINGS.maxDimension,
+    reasoningEffort: isValidReasoningEffort(raw.reasoningEffort)
+      ? raw.reasoningEffort
+      : DEFAULT_VLM_SETTINGS.reasoningEffort,
     customInstruction:
       typeof raw.customInstruction === 'string' ? raw.customInstruction.slice(0, 600) : '',
   };
@@ -187,7 +195,12 @@ export async function patchVlmPreferences(
   patch: Partial<
     Pick<
       VlmSettings,
-      'activeProvider' | 'style' | 'depth' | 'maxDimension' | 'customInstruction'
+      | 'activeProvider'
+      | 'style'
+      | 'depth'
+      | 'maxDimension'
+      | 'reasoningEffort'
+      | 'customInstruction'
     >
   >,
 ): Promise<VlmSettings> {

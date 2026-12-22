@@ -67,6 +67,7 @@ export class VlmClient {
       settings.style,
       settings.depth,
       String(settings.maxDimension),
+      settings.reasoningEffort,
       fnv1aHash(settings.customInstruction.trim()),
       anchorSummary,
     ].join('::');
@@ -141,6 +142,7 @@ export class VlmClient {
         baseUrl: profile.baseUrl,
         model: profile.model,
         apiKey: apiKeySnapshot,
+        reasoningEffort: settingsSnapshot.reasoningEffort,
         signal: request.signal,
         fetchImpl: this.fetchImpl,
       },

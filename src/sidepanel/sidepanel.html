@@ -527,13 +527,24 @@
             </div>
           </div>
 
-          <div class="field">
-            <label for="select-vlm-max-dim">전송 이미지 최대 해상도 (비용·속도 최적화)</label>
-            <select id="select-vlm-max-dim">
-              <option value="768">768px (빠름 · 토큰 절약)</option>
-              <option value="1024">1024px (균형 · 추천)</option>
-              <option value="1536">1536px (고세부 디테일)</option>
-            </select>
+          <div class="vlm-options-grid">
+            <div class="field">
+              <label for="select-vlm-max-dim">전송 최대 해상도</label>
+              <select id="select-vlm-max-dim">
+                <option value="768">768px (빠름 · 절약)</option>
+                <option value="1024">1024px (균형 · 추천)</option>
+                <option value="1536">1536px (고세부 디테일)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="select-vlm-reasoning">추론 강도 (Reasoning)</label>
+              <select id="select-vlm-reasoning">
+                <option value="auto">자동 (모델 기본값)</option>
+                <option value="low">낮음 (low · 빠름/절약)</option>
+                <option value="medium">보통 (medium · 균형)</option>
+                <option value="high">높음 (high · 심층)</option>
+              </select>
+            </div>
           </div>
 
           <div class="field">
