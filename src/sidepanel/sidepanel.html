@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Booru Tag Extractor</title>
     <link rel="stylesheet" href="./sidepanel.css" />
+    <link rel="stylesheet" href="./remix/remix-panel.css" />
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -40,7 +41,7 @@
       </header>
 
       <!-- 상단 내비게이션 탭 -->
-      <nav class="nav-tabs" role="tablist">
+      <nav id="nav-tabs" class="nav-tabs has-remix-tab" role="tablist">
         <button
           id="tab-btn-tags"
           type="button"
@@ -60,6 +61,16 @@
           data-tab="scan"
         >
           페이지 스캔
+        </button>
+        <button
+          id="tab-btn-remix"
+          type="button"
+          class="nav-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="remix"
+        >
+          <span>리믹스</span><span id="remix-tab-count" class="nav-tab-badge is-hidden">0</span>
         </button>
         <button
           id="tab-btn-model"
@@ -269,6 +280,15 @@
                 <input id="opt-line-break" type="checkbox" checked />
                 <span>카테고리 줄바꿈</span>
               </label>
+              <button
+                id="btn-send-remix"
+                type="button"
+                class="btn-send-remix"
+                title="현재 추출된 태그와 V5 보강을 리믹스 보관함에 재료 카드로 보냅니다"
+                disabled
+              >
+                + 리믹스
+              </button>
               <button id="btn-copy" type="button" class="btn btn-primary btn-copy-main" disabled>
                 태그 복사
               </button>
@@ -415,6 +435,9 @@
           <div class="empty-tags-hint">스캔된 이미지가 없습니다.</div>
         </div>
       </section>
+
+      <!-- 2.5 프롬프트 리믹스 확장팩 패널 -->
+      <section id="panel-remix" class="panel-view" aria-label="프롬프트 리믹스"></section>
 
       <!-- 3. 모델 · 설정 패널 (시안 A: 상단 Sticky 4단 서브탭 분리) -->
       <section id="panel-model" class="panel-view">
@@ -916,6 +939,13 @@
                 >
                   <input id="opt-online-tag-translate" type="checkbox" checked />
                   <span>미등록 단부루 태그 온라인 자동 번역 (로컬 캐시)</span>
+                </label>
+                <label
+                  class="toggle-chip"
+                  title="상단 탭에 프롬프트 리믹스(확장팩) 워크스페이스를 표시합니다"
+                >
+                  <input id="opt-show-remix-tab" type="checkbox" checked />
+                  <span>프롬프트 리믹스 탭 표시 (확장팩)</span>
                 </label>
               </div>
             </section>

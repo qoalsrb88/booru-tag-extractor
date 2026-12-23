@@ -349,4 +349,6 @@ export const STORAGE_KEYS = {
   TAG_KO_CACHE: 'booruTagExtractor.tagKoCache.v1',
   PENDING_ACTION: 'booruTagExtractor.pendingAction.v1',
   UPDATE_STATE: 'booruTagExtractor.updateState.v1',
+  REMIX_PREFS: 'booruTagExtractor.remixPrefs.v1',
+  REMIX_RECIPES: 'booruTagExtractor.remixRecipes.v1',
 } as const;

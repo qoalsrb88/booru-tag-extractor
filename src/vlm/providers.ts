@@ -58,6 +58,15 @@ export interface ProviderRawResponse {
   text: string;
 }
 
+export interface MultimodalCallRequest {
+  systemPrompt: string;
+  userPrompt: string;
+  images?: readonly PreparedVlmImage[];
+  temperature?: number;
+  expectJson?: boolean;
+  geminiResponseSchema?: Record<string, unknown>;
+}
+
 const GEMINI_BLOCK_REASONS = new Set([
   'SAFETY',
   'PROHIBITED_CONTENT',
@@ -239,10 +248,9 @@ function wrapNetworkError(err: unknown, provider: VlmProviderId): VlmError {
   });
 }
 
-async function callGeminiVision(
+async function callGeminiMultimodal(
   config: ProviderCallConfig,
-  prompts: BuiltVlmPrompts,
-  image: PreparedVlmImage,
+  request: MultimodalCallRequest,
 ): Promise<ProviderRawResponse> {
   const { baseUrl, model, apiKey } = validateConfig(config);
   const fetchFn = config.fetchImpl ?? fetch;
@@ -250,30 +258,43 @@ async function callGeminiVision(
   const capKey = endpointCapKey(config.provider, baseUrl, model);
   const effort = config.reasoningEffort ?? 'auto';
   let withThinking = effort !== 'auto' && !isParamUnsupported(capKey, 'thinking_config');
+  const expectJson = request.expectJson !== false;
+  const temperature =
+    typeof request.temperature === 'number' && Number.isFinite(request.temperature)
+      ? Math.max(0, Math.min(2, request.temperature))
+      : 0.3;
+  const images = request.images ?? [];
 
   const sendGeminiRequest = async () => {
+    const userParts: Array<
+      | { inlineData: { mimeType: string; data: string } }
+      | { text: string }
+    > = [
+      ...images.map((image) => ({
+        inlineData: {
+          mimeType: image.mimeType,
+          data: image.base64,
+        },
+      })),
+      { text: request.userPrompt },
+    ];
+
     const body = {
       systemInstruction: {
-        parts: [{ text: prompts.systemPrompt }],
+        parts: [{ text: request.systemPrompt }],
       },
       contents: [
         {
           role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: image.mimeType,
-                data: image.base64,
-              },
-            },
-            { text: prompts.userPrompt },
-          ],
+          parts: userParts,
         },
       ],
       generationConfig: {
-        temperature: 0.3,
-        responseMimeType: 'application/json',
-        responseSchema: buildGeminiResponseSchema(Boolean(prompts.includeKorean)),
+        temperature,
+        ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+        ...(expectJson && request.geminiResponseSchema
+          ? { responseSchema: request.geminiResponseSchema }
+          : {}),
         ...(withThinking && effort !== 'auto'
           ? { thinkingConfig: { thinkingBudget: GEMINI_THINKING_BUDGETS[effort] } }
           : {}),
@@ -392,10 +413,9 @@ function extractOpenAiMessageText(content: unknown): string {
   return '';
 }
 
-async function callOpenAiCompatibleVision(
+async function callOpenAiCompatibleMultimodal(
   config: ProviderCallConfig,
-  prompts: BuiltVlmPrompts,
-  image: PreparedVlmImage,
+  request: MultimodalCallRequest,
 ): Promise<ProviderRawResponse> {
   const { baseUrl, model, apiKey } = validateConfig(config);
   const fetchFn = config.fetchImpl ?? fetch;
@@ -403,6 +423,25 @@ async function callOpenAiCompatibleVision(
   const headers = buildOpenAiHeaders(config.provider, apiKey);
   const capKey = endpointCapKey(config.provider, baseUrl, model);
   const effort = config.reasoningEffort ?? 'auto';
+  const expectJson = request.expectJson !== false;
+  const temperature =
+    typeof request.temperature === 'number' && Number.isFinite(request.temperature)
+      ? Math.max(0, Math.min(2, request.temperature))
+      : 0.3;
+  const images = request.images ?? [];
+
+  const userContent =
+    images.length === 0
+      ? request.userPrompt
+      : [
+          { type: 'text', text: request.userPrompt },
+          ...images.map((image) => ({
+            type: 'image_url',
+            image_url: {
+              url: `data:${image.mimeType};base64,${image.base64}`,
+            },
+          })),
+        ];
 
   const makePayload = (opts: {
     withJsonFormat: boolean;
@@ -410,27 +449,20 @@ async function callOpenAiCompatibleVision(
     withReasoningEffort: boolean;
   }) => ({
     model,
-    ...(opts.withTemperature ? { temperature: 0.3 } : {}),
+    ...(opts.withTemperature ? { temperature } : {}),
     ...(opts.withReasoningEffort && effort !== 'auto' ? { reasoning_effort: effort } : {}),
     ...(opts.withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
     messages: [
-      { role: 'system', content: prompts.systemPrompt },
+      { role: 'system', content: request.systemPrompt },
       {
         role: 'user',
-        content: [
-          { type: 'text', text: prompts.userPrompt },
-          {
-            type: 'image_url',
-            image_url: {
-              url: `data:${image.mimeType};base64,${image.base64}`,
-            },
-          },
-        ],
+        content: userContent,
       },
     ],
   });
 
   let withJsonFormat =
+    expectJson &&
     (config.provider === 'openai' ||
       config.provider === 'openrouter' ||
       config.provider === 'ollama') &&
@@ -530,16 +562,31 @@ async function callOpenAiCompatibleVision(
   return { text };
 }
 
+/** 0~N장 이미지와 커스텀 온도·JSON 스키마를 지원하는 범용 멀티모달/LLM 호출 진입점 */
+export async function callVlmMultimodal(
+  config: ProviderCallConfig,
+  request: MultimodalCallRequest,
+): Promise<ProviderRawResponse> {
+  const meta = VLM_PROVIDER_METAS[config.provider];
+  if (meta.apiFormat === 'gemini') {
+    return callGeminiMultimodal(config, request);
+  }
+  return callOpenAiCompatibleMultimodal(config, request);
+}
+
 export async function callVlmVision(
   config: ProviderCallConfig,
   prompts: BuiltVlmPrompts,
   image: PreparedVlmImage,
 ): Promise<ProviderRawResponse> {
-  const meta = VLM_PROVIDER_METAS[config.provider];
-  if (meta.apiFormat === 'gemini') {
-    return callGeminiVision(config, prompts, image);
-  }
-  return callOpenAiCompatibleVision(config, prompts, image);
+  return callVlmMultimodal(config, {
+    systemPrompt: prompts.systemPrompt,
+    userPrompt: prompts.userPrompt,
+    images: [image],
+    temperature: 0.3,
+    expectJson: true,
+    geminiResponseSchema: buildGeminiResponseSchema(Boolean(prompts.includeKorean)),
+  });
 }
 
 /** 프로바이더에서 사용 가능한 모델 목록을 조회한다 (Ollama /api/tags, OpenAI /models, Gemini /models). */

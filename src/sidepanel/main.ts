@@ -152,8 +152,9 @@ import {
   type ModelDeeplinkTarget,
   type ModelSubTabId,
 } from './model-subtabs';
+import { RemixPanelController } from './remix/remix-panel';
 
-type ActiveTabName = 'tags' | 'scan' | 'model';
+type ActiveTabName = 'tags' | 'scan' | 'remix' | 'model';
 type CompareViewMode = 'booru' | 'ai' | 'compare' | 'union';
 
 const SITE_LABELS: Record<string, string> = {
@@ -167,6 +168,7 @@ const SITE_LABELS: Record<string, string> = {
 
 const workerClient = new InferenceWorkerClient();
 const vlmClient = new VlmClient();
+let remixController: RemixPanelController | null = null;
 
 const state = {
   settings: structuredClone(DEFAULT_SETTINGS) as FormatSettings,
@@ -266,10 +268,14 @@ const dom = {
   banner: el<HTMLDivElement>('banner'),
   toast: el<HTMLDivElement>('toast'),
 
+  navTabsRoot: el<HTMLElement>('nav-tabs'),
   navTabs: Array.from(document.querySelectorAll<HTMLButtonElement>('.nav-tab')),
+  tabBtnRemix: el<HTMLButtonElement>('tab-btn-remix'),
+  remixTabCount: el<HTMLSpanElement>('remix-tab-count'),
   panels: {
     tags: el<HTMLElement>('panel-tags'),
     scan: el<HTMLElement>('panel-scan'),
+    remix: el<HTMLElement>('panel-remix'),
     model: el<HTMLElement>('panel-model'),
   },
   modelSubTabs: Array.from(document.querySelectorAll<HTMLButtonElement>('.model-subtab-btn')),
@@ -337,6 +343,7 @@ const dom = {
   optTrailingComma: el<HTMLInputElement>('opt-trailing-comma'),
   optUnderscore: el<HTMLInputElement>('opt-underscore'),
   optOnlineTagTranslate: el<HTMLInputElement>('opt-online-tag-translate'),
+  optShowRemixTab: el<HTMLInputElement>('opt-show-remix-tab'),
   btnResetToggles: el<HTMLButtonElement>('btn-reset-toggles'),
 
   vlmDetailsCard: el<HTMLElement>('vlm-details-card'),
@@ -367,6 +374,7 @@ const dom = {
   copyPreview: el<HTMLDivElement>('copy-preview'),
   copyResizeHandle: el<HTMLDivElement>('copy-resize-handle'),
   copyCount: el<HTMLSpanElement>('copy-count'),
+  btnSendRemix: el<HTMLButtonElement>('btn-send-remix'),
   btnCopy: el<HTMLButtonElement>('btn-copy'),
   optPageQuickCopy: el<HTMLInputElement>('opt-page-quick-copy'),
   optGelbooruSearchBar: el<HTMLInputElement>('opt-gelbooru-search-bar'),
@@ -1716,6 +1724,7 @@ function renderTagsAndFooter(): void {
     renderCopyPreview([], [], getEffectiveVlmStyle(), 'TagOrganizer 분류 팩으로 태그를 분류하는 중입니다...');
     dom.copyBoxCard.classList.remove('has-tags');
     dom.btnCopy.disabled = true;
+    dom.btnSendRemix.disabled = true;
     return;
   }
 
@@ -1748,6 +1757,7 @@ function renderTagsAndFooter(): void {
   const hasAnything = totalSelected > 0 || enabledVlmEntries.length > 0;
   dom.copyBoxCard.classList.toggle('has-tags', hasAnything);
   dom.btnCopy.disabled = !hasAnything;
+  dom.btnSendRemix.disabled = !hasAnything;
 }
 
 function applyPreviewHeight(heightPx: number): void {
@@ -2761,6 +2771,8 @@ function loadDemoPreviewIfRequested(): boolean {
   if (params.get('tab') === 'model') {
     switchTab('model');
     switchModelSubTab(normalizeModelSubTab(params.get('sub')));
+  } else if (params.get('tab') === 'remix') {
+    switchTab('remix');
   }
 
   dom.statusSubtitle.textContent = 'Danbooru 포스트 감지됨 (데모 미리보기)';
@@ -3097,6 +3109,68 @@ function bindEvents(): void {
     showToast('선택 상태와 개별 가중치를 기본으로 복원했습니다.');
   });
 
+  dom.btnSendRemix.addEventListener('click', async () => {
+    if (!remixController) return;
+    const activeTags = getActiveTagList();
+    const packAvailable =
+      state.tagPackAvailable === true ||
+      (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+    const groups = buildCopyGroups(activeTags, state.settings, state.disabledTags, {
+      classifications: packAvailable ? state.classifications : undefined,
+      packAvailable,
+      includedNames: state.includedOverrides,
+    });
+    const enabledVlmEntries = getEnabledWeightedVlmEntries();
+    const text = buildCombinedCopyText(
+      groups,
+      enabledVlmEntries,
+      state.settings,
+      getEffectiveVlmStyle(),
+      state.vlmSettings.weight,
+      state.settings.vlmLineBreakMode,
+    );
+    const selectedTags = groups.flatMap((g) => g.tags.map((t) => t.name));
+    if (selectedTags.length === 0 && enabledVlmEntries.length === 0) return;
+
+    const sourceKind =
+      state.booruResult && (!state.aiRawTags || state.compareView === 'booru')
+        ? 'booru'
+        : 'ai';
+    const sourceMeta = state.booruResult
+      ? `${SITE_LABELS[state.booruResult.site] ?? state.booruResult.site}${
+          state.booruResult.postId ? ` #${state.booruResult.postId}` : ''
+        }`
+      : state.loadedModel?.label ?? '로컬 이미지';
+
+    const enabledVlmItems = (state.vlmResult?.items ?? []).filter(
+      (item) => !state.disabledVlmIds.has(item.id),
+    );
+    try {
+      const card = await remixController.addCardFromSnapshot({
+        tags: selectedTags,
+        v5Details: enabledVlmItems.map((item) => ({
+          id: item.id,
+          category: item.category,
+          text: item.text,
+          ko: item.ko,
+        })),
+        rawText: text,
+        sourceKind,
+        sourceMeta,
+        imageDataUrl: state.currentImageDataUrl,
+      });
+      if (remixController.isUsingMemoryFallback()) {
+        showToast(
+          `"${card.title}" 카드를 임시 메모리에 추가했습니다 (로컬 DB 미연결 — 패널을 닫으면 유지되지 않음).`,
+        );
+      } else {
+        showToast(`리믹스 보관함에 "${card.title}" 카드를 추가했습니다.`);
+      }
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : String(err));
+    }
+  });
+
   let copyBtnTimer: number | null = null;
   dom.btnCopy.addEventListener('click', async () => {
     const activeTags = getActiveTagList();
@@ -3349,6 +3423,7 @@ function bindEvents(): void {
     dom.vlmTestStatus.classList.add('is-hidden');
     updateVlmStatusPillsAndHints();
     renderTargetCard();
+    remixController?.syncExternalState();
     void patchVlmPreferences({ activeProvider: nextProvider });
   });
 
@@ -3384,6 +3459,7 @@ function bindEvents(): void {
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
     renderTargetCard();
+    remixController?.syncExternalState();
     showToast(`${VLM_PROVIDER_METAS[activeId].shortLabel} API 키를 삭제했습니다.`);
   });
 
@@ -3424,6 +3500,7 @@ function bindEvents(): void {
     renderVlmProviderOptions();
     updateVlmStatusPillsAndHints();
     renderTargetCard();
+    remixController?.syncExternalState();
     if (state.vlmSettings.activeProvider === activeId) {
       dom.inputVlmBaseUrl.value = state.vlmSettings.profiles[activeId].baseUrl;
       dom.vlmTestStatus.textContent = `${VLM_PROVIDER_METAS[activeId].shortLabel} 설정을 저장했습니다.`;
@@ -3614,6 +3691,7 @@ function bindEvents(): void {
         renderVlmProviderOptions();
         updateVlmStatusPillsAndHints();
         renderTargetCard();
+        remixController?.syncExternalState();
         if (weightChanged) {
           renderTagsAndFooter();
         }
@@ -3746,11 +3824,69 @@ async function init(): Promise<void> {
   syncSettingsControls();
   syncVlmSettingsUi();
   syncLocalModelFoldUi();
+  const isDemo = new URLSearchParams(location.search).get('demo') === '1';
+  remixController = new RemixPanelController({
+    container: dom.panels.remix,
+    tabButton: dom.tabBtnRemix,
+    tabBadge: dom.remixTabCount,
+    navTabsRoot: dom.navTabsRoot,
+    optShowRemixTab: dom.optShowRemixTab,
+    getVlmSettings: () => state.vlmSettings,
+    getVlmSecrets: () => state.vlmSecrets,
+    getFormatOptions: () => ({
+      escapeParens: state.settings.escapeParens,
+      trailingComma: state.settings.trailingComma,
+    }),
+    getClassifications: () => state.classifications,
+    classifyMissingTags: async (tags) => {
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage && tags.length > 0) {
+        try {
+          const res = (await chrome.runtime.sendMessage({
+            type: 'CLASSIFY_TAGS',
+            tags: tags.map((t) => ({ name: t.name, category: t.category })),
+          } satisfies RuntimeMessage)) as ClassifyTagsResponse | undefined;
+          if (res?.ok && res.classifications) {
+            Object.assign(state.classifications, res.classifications);
+          }
+        } catch {
+          // 분류 실패 시 기존 맵 유지
+        }
+      }
+      return state.classifications;
+    },
+    getCategoryHints: () => {
+      const hints = new Map<string, TagCategory>();
+      for (const t of getActiveTagList()) {
+        hints.set(normalizeTagName(t.name), t.category);
+      }
+      return hints;
+    },
+    onOpenVlmSettings: () => openVlmSettingsSection(),
+    onShowToast: (msg) => showToast(msg),
+    onTabHiddenWhileActive: () => {
+      if (state.activeTab === 'remix') {
+        switchTab('tags');
+      }
+    },
+    isDemoMode: isDemo,
+  });
+
   bindEvents();
+  try {
+    await remixController.init();
+  } catch {
+    // 리믹스 확장팩 초기화 오류가 기본 태그 추출 흐름을 막지 않도록 격리
+  }
   updateBackendBadge();
   dom.currentVersionPill.textContent = `v${getInstalledVersion()}`;
 
   if (loadDemoPreviewIfRequested()) {
+    const demoParams = new URLSearchParams(location.search);
+    const demoMode = demoParams.get('mode') === 'advanced' ? 'advanced' : 'simple';
+    await remixController.seedDemoData({ mode: demoMode });
+    if (demoParams.get('tab') === 'remix') {
+      switchTab('remix');
+    }
     dom.updateStatusLine.textContent = `최신 버전을 사용 중입니다 (v${getInstalledVersion()}).`;
     void refreshPresetAvailability();
     return;

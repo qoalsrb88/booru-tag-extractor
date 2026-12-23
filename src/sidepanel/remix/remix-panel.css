@@ -1,0 +1,631 @@
+/* 프롬프트 리믹스(Prompt Remix) 확장팩 탭 스타일 (420px 사이드패널 · 심플/고급 2모드) */
+
+.nav-tabs.has-remix-tab {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.nav-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  color: #e9d5ff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.btn-send-remix {
+  padding: 4px 8px;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid rgba(192, 132, 252, 0.42);
+  background: rgba(168, 85, 247, 0.16);
+  color: #e9d5ff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.btn-send-remix:hover:not(:disabled) {
+  background: rgba(168, 85, 247, 0.28);
+  border-color: rgba(216, 180, 254, 0.7);
+  color: #fff;
+}
+
+.btn-send-remix:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 리믹스 패널 레이아웃 */
+#panel-remix {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 18px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#panel-remix.is-active {
+  display: flex;
+}
+
+.remix-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.remix-recipe-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remix-recipe-wrap select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--t-xs);
+  font-family: inherit;
+}
+
+.remix-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.remix-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.remix-mode-btn.is-active {
+  background: rgba(168, 85, 247, 0.28);
+  color: #f3e8ff;
+}
+
+.remix-vlm-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: var(--t-micro);
+}
+
+.remix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.remix-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remix-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-sm);
+  font-weight: 700;
+  color: var(--text);
+  min-width: 0;
+}
+
+.remix-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 수동 텍스트 카드 추가 인라인 폼 */
+.remix-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.remix-manual-form input,
+.remix-manual-form textarea,
+.remix-textarea,
+.remix-input-sm,
+.remix-select-sm {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--t-xs);
+  line-height: 1.4;
+}
+
+.remix-textarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
+/* 재료 카드 목록 */
+.remix-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.remix-empty-hint {
+  padding: 12px 10px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--t-xs);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  line-height: 1.5;
+}
+
+.remix-material-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.remix-material-item.is-selected {
+  border-color: rgba(192, 132, 252, 0.6);
+  background: rgba(168, 85, 247, 0.12);
+}
+
+.remix-material-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.remix-material-check {
+  margin: 0;
+  accent-color: #a855f7;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.remix-material-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--bg);
+}
+
+.remix-code-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(168, 85, 247, 0.24);
+  color: #e9d5ff;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.remix-material-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remix-material-name {
+  font-size: var(--t-xs);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remix-material-meta {
+  font-size: var(--t-micro);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remix-icon-del {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.remix-icon-del:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--danger);
+}
+
+/* 고급 모드 카드별 역할·비중 행 */
+.remix-material-adv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.remix-material-adv select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--t-micro);
+  font-family: inherit;
+}
+
+/* 4단계 창의성 세그먼트 */
+.remix-creativity-seg {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.remix-seg-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.remix-seg-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.remix-seg-btn.is-active {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(192, 132, 252, 0.72);
+  color: #f3e8ff;
+}
+
+.remix-hint-line {
+  margin: 0;
+  font-size: var(--t-micro);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+/* 스니펫 & 잠금 칩 */
+.remix-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.remix-mini-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.remix-mini-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.remix-mini-chip.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #dbeafe;
+}
+
+/* 고급 옵션 그리드 */
+.remix-adv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.remix-field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.remix-fork-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #bfdbfe;
+  font-size: var(--t-micro);
+}
+
+.remix-run-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remix-btn-run {
+  flex: 1 1 auto;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(192, 132, 252, 0.55);
+  background: linear-gradient(135deg, #7c3aed, #2563eb);
+  color: #ffffff;
+  font-size: var(--t-sm);
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s, opacity 0.15s;
+}
+
+.remix-btn-run:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.remix-btn-run:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.remix-error-box {
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+  font-size: var(--t-micro);
+  line-height: 1.45;
+}
+
+/* 결과 카드 */
+.remix-result-textarea {
+  width: 100%;
+  min-height: 98px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--prompt-font);
+  font-size: var(--prompt-size);
+  line-height: var(--prompt-lh);
+  resize: vertical;
+}
+
+.remix-result-ko {
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  font-size: var(--t-micro);
+  line-height: 1.45;
+}
+
+.remix-result-rationale {
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+
+.remix-step-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.remix-step-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.remix-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 히스토리 분기 트리 */
+.remix-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.remix-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.remix-history-row:hover {
+  border-color: var(--border-strong);
+}
+
+.remix-history-row.is-active {
+  border-color: rgba(96, 165, 250, 0.72);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.remix-history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.remix-history-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.remix-history-branch-mark {
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  flex-shrink: 0;
+}
+
+.remix-history-snippet {
+  font-size: var(--t-micro);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remix-history-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.remix-diff-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.remix-diff-add {
+  color: #6ee7b7;
+}
+
+.remix-diff-del {
+  color: #fca5a5;
+}
+
+.remix-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.remix-tiny-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.remix-tiny-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.remix-tiny-btn.is-starred {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+}
