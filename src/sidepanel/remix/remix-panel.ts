@@ -22,7 +22,7 @@ import {
   deleteHistorySubtree,
   exportRecipesJson,
   getVariantGroupNodes,
-  importRecipesJson,
+  importRecipesJsonWithReport,
   makeTagDisableId,
   resetOutputDisabledItems,
   sanitizeRemixRecipe,
@@ -55,12 +55,17 @@ import {
 } from '../../remix/idb-store';
 import {
   DEFAULT_REMIX_PREFS,
+  appendReferenceImageMetas,
+  deleteCustomRecipeById,
   loadCustomRecipes,
   loadReferenceImageMetas,
   loadRemixPrefs,
-  saveCustomRecipes,
+  mergeImportedCustomRecipes,
+  removeReferenceImageMeta,
   saveReferenceImageMetas,
   saveRemixPrefs,
+  updateReferenceImageRole,
+  upsertCustomRecipe,
   type RemixPreferences,
 } from '../../remix/prefs-storage';
 import {
@@ -100,6 +105,8 @@ export interface RemixPanelHost {
   onShowToast: (msg: string) => void;
   onTabHiddenWhileActive: () => void;
   isDemoMode?: boolean;
+  /** 테스트·커스텀 환경용 저장소 주입 (생략 시 기본 IndexedDB/Memory 선택) */
+  storeOverride?: ExtendedRemixStore;
 }
 
 interface CardSelectionState {
@@ -175,6 +182,9 @@ export class RemixPanelController {
   private draftsByNodeId = new Map<string, string>();
   private resultTextDraft = '';
   private resultDirty = false;
+  /** 결과 textarea 입력마다 증가시켜 비동기 저장 완료 시 새 편집 초안 덮어쓰기를 차단 */
+  private editDraftSeq = 0;
+  private chipSaving = false;
   private chipDrawerOpen = false;
   private simpleHistoryOpen = false;
   private starredOnly = false;
@@ -182,7 +192,7 @@ export class RemixPanelController {
 
   private refAttachBusy = false;
   private refDragOver = false;
-  private pasteListenerBound = false;
+  private pasteHandler: ((ev: ClipboardEvent) => void) | null = null;
 
   private isRunning = false;
   private runSeq = 0;
@@ -193,7 +203,9 @@ export class RemixPanelController {
 
   constructor(host: RemixPanelHost) {
     this.host = host;
-    this.store = host.isDemoMode ? new MemoryRemixStore() : new IndexedDbRemixStore();
+    this.store =
+      host.storeOverride ??
+      (host.isDemoMode ? new MemoryRemixStore() : new IndexedDbRemixStore());
 
     const transport = createVlmRemixTransport({
       getSettings: () => this.host.getVlmSettings(),
@@ -227,7 +239,8 @@ export class RemixPanelController {
         this.prefs = loadedPrefs;
         this.customRecipes = loadedRecipes;
         this.cards = loadedCards;
-        this.history = loadedHistory;
+        // 과거 저장된 노드에 중복된 자연어 디테일 ID가 있다면 안전하게 고유 보정한다.
+        this.history = loadedHistory.map((node) => this.dedupeNodeDetailIds(node));
 
         for (const card of this.cards) {
           this.ensureSelectionEntry(card.id, false);
@@ -241,22 +254,36 @@ export class RemixPanelController {
           }
         }
 
-        // IndexedDB에 실제 에셋이 존재하는 레퍼런스 메타만 유효 복원 (유령 메타 자동 정리)
-        const validRefs: ReferenceImageMeta[] = [];
-        for (const meta of loadedRefs) {
-          try {
-            const asset = await this.store.getAsset(meta.id);
-            if (asset?.dataUrl) {
-              this.thumbUrlCache.set(meta.id, asset.dataUrl);
+        // IndexedDB가 정상 동작 중일 때만 유령 메타를 판별하고,
+        // 메모리 폴백이거나 일시 조회 오류가 발생한 경우에는 기존 메타를 절대 삭제하지 않는다.
+        if (this.store.isUsingMemoryFallback()) {
+          this.referenceImages = loadedRefs;
+        } else {
+          const validRefs: ReferenceImageMeta[] = [];
+          let hadLookupError = false;
+          for (const meta of loadedRefs) {
+            try {
+              const asset = await this.store.getAsset(meta.id);
+              if (this.store.isUsingMemoryFallback()) {
+                hadLookupError = true;
+                validRefs.push(meta);
+              } else if (asset?.dataUrl) {
+                this.thumbUrlCache.set(meta.id, asset.dataUrl);
+                validRefs.push(meta);
+              }
+            } catch {
+              hadLookupError = true;
               validRefs.push(meta);
             }
-          } catch {
-            // 손상된 항목은 건너뜀
           }
-        }
-        this.referenceImages = validRefs;
-        if (validRefs.length !== loadedRefs.length) {
-          void this.persistReferenceImages();
+          this.referenceImages = hadLookupError ? loadedRefs : validRefs;
+          if (
+            !hadLookupError &&
+            !this.store.isUsingMemoryFallback() &&
+            validRefs.length !== loadedRefs.length
+          ) {
+            void this.persistReferenceImages();
+          }
         }
 
         if (this.history.length > 0) {
@@ -300,9 +327,8 @@ export class RemixPanelController {
 
   /** 리믹스 탭이 활성화된 상태에서 클립보드 이미지(Ctrl+V)를 바로 레퍼런스로 첨부한다. */
   private bindGlobalPasteListener(): void {
-    if (this.pasteListenerBound || typeof document === 'undefined') return;
-    this.pasteListenerBound = true;
-    document.addEventListener('paste', (ev: ClipboardEvent) => {
+    if (this.pasteHandler || typeof document === 'undefined') return;
+    this.pasteHandler = (ev: ClipboardEvent) => {
       if (!this.host.container.classList.contains('is-active')) return;
       const items = ev.clipboardData?.items;
       if (!items || items.length === 0) return;
@@ -319,7 +345,83 @@ export class RemixPanelController {
 
       ev.preventDefault();
       void this.handleAttachReferenceFiles(imageFiles);
+    };
+    document.addEventListener('paste', this.pasteHandler);
+  }
+
+  /** 테스트·언마운트 시 전역 paste 리스너를 정리한다. */
+  destroy(): void {
+    if (this.pasteHandler && typeof document !== 'undefined') {
+      document.removeEventListener('paste', this.pasteHandler);
+      this.pasteHandler = null;
+    }
+  }
+
+  /** 과거 노드에 중복된 자연어 디테일 ID가 있는 경우 고유 ID로 안전 보정한다. */
+  private dedupeNodeDetailIds(node: HistoryNode): HistoryNode {
+    const details = node.output.naturalDetails;
+    if (details.length <= 1) return node;
+    const seen = new Set<string>();
+    let changed = false;
+    const nextDetails = details.map((detail, idx) => {
+      let id = detail.id;
+      if (!id || seen.has(id)) {
+        changed = true;
+        let suffix = idx;
+        while (seen.has(`${detail.id || 'det'}-${suffix}`)) suffix += 1;
+        id = `${detail.id || 'det'}-${suffix}`;
+      }
+      seen.add(id);
+      return id === detail.id ? detail : { ...detail, id };
     });
+    if (!changed) return node;
+    return {
+      ...node,
+      output: {
+        ...node.output,
+        naturalDetails: nextDetails,
+      },
+    };
+  }
+
+  /** 다른 창에서 커스텀 레시피 또는 레퍼런스 이미지가 변경되었을 때 최신 상태를 안전하게 동기화한다. */
+  async syncStorageChanges(opts: {
+    recipesChanged?: boolean;
+    refImagesChanged?: boolean;
+  }): Promise<void> {
+    if (this.host.isDemoMode) return;
+    let updated = false;
+    if (opts.recipesChanged) {
+      try {
+        this.customRecipes = await loadCustomRecipes();
+        if (!this.getAllRecipes().some((r) => r.id === this.prefs.activeRecipeId)) {
+          this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
+        }
+        updated = true;
+      } catch {
+        // 동기화 실패는 기존 메모리 상태 유지
+      }
+    }
+    if (opts.refImagesChanged && !this.store.isUsingMemoryFallback()) {
+      try {
+        const latestRefs = await loadReferenceImageMetas();
+        for (const meta of latestRefs) {
+          if (!this.thumbUrlCache.has(meta.id)) {
+            const asset = await this.store.getAsset(meta.id).catch(() => null);
+            if (asset?.dataUrl) {
+              this.thumbUrlCache.set(meta.id, asset.dataUrl);
+            }
+          }
+        }
+        this.referenceImages = latestRefs;
+        updated = true;
+      } catch {
+        // 동기화 실패는 기존 메모리 상태 유지
+      }
+    }
+    if (updated) {
+      this.render();
+    }
   }
 
   /** 데모 미리보기(?demo=1&tab=remix)용 샘플 카드·레퍼런스 이미지·3안 비교·분기 Diff 시드 */
@@ -795,13 +897,8 @@ export class RemixPanelController {
     await saveRemixPrefs(this.prefs);
   }
 
-  private async persistCustomRecipes(): Promise<void> {
-    if (this.host.isDemoMode) return;
-    await saveCustomRecipes(this.customRecipes);
-  }
-
   private async persistReferenceImages(): Promise<void> {
-    if (this.host.isDemoMode) return;
+    if (this.host.isDemoMode || this.store.isUsingMemoryFallback()) return;
     await saveReferenceImageMetas(this.referenceImages);
   }
 
@@ -822,7 +919,7 @@ export class RemixPanelController {
     }
 
     const toProcess = files.slice(0, slotsLeft);
-    const skippedByLimit = files.length - toProcess.length;
+    let skippedByLimit = files.length - toProcess.length;
 
     this.refAttachBusy = true;
     this.errorMessage = null;
@@ -838,9 +935,10 @@ export class RemixPanelController {
       for (const file of toProcess) {
         try {
           const dataUrl = await readImageBlobAsDataUrl(file);
-          const fileName = 'name' in file && typeof (file as File).name === 'string'
-            ? (file as File).name
-            : undefined;
+          const fileName =
+            'name' in file && typeof (file as File).name === 'string'
+              ? (file as File).name
+              : undefined;
           const { meta, asset } = await prepareReferenceImageAsset(dataUrl, {
             role: 'free',
             label: fileName,
@@ -849,7 +947,6 @@ export class RemixPanelController {
           newlyAddedAssets.push(asset);
           newlyAddedMetas.push(meta);
           this.thumbUrlCache.set(meta.id, asset.dataUrl);
-          addedCount += 1;
         } catch (err) {
           failedCount += 1;
           lastFailReason = err instanceof Error ? err.message : String(err);
@@ -857,12 +954,36 @@ export class RemixPanelController {
       }
 
       if (newlyAddedMetas.length > 0) {
-        const nextRefs = [...this.referenceImages, ...newlyAddedMetas];
+        // 커밋 직전 최신 카드 이미지 참조 수를 기준으로 허용 슬롯을 재검증한다.
+        const activeCardImgCount = countSelectedCardImages(this.cards, this.selectionMap);
+        const maxAttachedAllowed = Math.max(0, MAX_REMIX_REFERENCE_IMAGES - activeCardImgCount);
+
         try {
-          if (!this.host.isDemoMode) {
-            await saveReferenceImageMetas(nextRefs);
+          if (!this.host.isDemoMode && !this.store.isUsingMemoryFallback()) {
+            const merged = await appendReferenceImageMetas(newlyAddedMetas, maxAttachedAllowed);
+            this.referenceImages = merged.metas;
+            addedCount = merged.accepted.length;
+            if (merged.dropped.length > 0) {
+              skippedByLimit += merged.dropped.length;
+              for (const dropped of merged.dropped) {
+                await this.store.deleteAsset(dropped.id).catch(() => {});
+                this.thumbUrlCache.delete(dropped.id);
+              }
+            }
+          } else {
+            const localSlots = Math.max(0, maxAttachedAllowed - this.referenceImages.length);
+            const accepted = newlyAddedMetas.slice(0, localSlots);
+            const dropped = newlyAddedMetas.slice(localSlots);
+            this.referenceImages = [...this.referenceImages, ...accepted];
+            addedCount = accepted.length;
+            if (dropped.length > 0) {
+              skippedByLimit += dropped.length;
+              for (const item of dropped) {
+                await this.store.deleteAsset(item.id).catch(() => {});
+                this.thumbUrlCache.delete(item.id);
+              }
+            }
           }
-          this.referenceImages = nextRefs;
         } catch (err) {
           // 메타 저장 실패 시 방금 저장한 IndexedDB 에셋 롤백(고아 에셋 방지)
           for (const asset of newlyAddedAssets) {
@@ -884,6 +1005,10 @@ export class RemixPanelController {
             ? `레퍼런스 이미지 ${addedCount}장 첨부 (${extraNotes.join(' · ')})`
             : `레퍼런스 이미지 ${addedCount}장을 첨부했습니다 (768px 자동 압축).`,
         );
+      } else if (skippedByLimit > 0 && failedCount === 0) {
+        this.host.onShowToast(
+          `레퍼런스 이미지는 카드 이미지 참조를 포함해 최대 ${MAX_REMIX_REFERENCE_IMAGES}장까지 첨부할 수 있습니다.`,
+        );
       } else if (failedCount > 0) {
         this.errorMessage = lastFailReason || '첨부한 이미지를 디코딩하지 못했습니다.';
       }
@@ -894,10 +1019,17 @@ export class RemixPanelController {
   }
 
   private async handleDeleteReferenceImage(refId: string): Promise<void> {
-    this.referenceImages = this.referenceImages.filter((r) => r.id !== refId);
     this.thumbUrlCache.delete(refId);
     await this.store.deleteAsset(refId).catch(() => {});
-    await this.persistReferenceImages().catch(() => {});
+    if (!this.host.isDemoMode && !this.store.isUsingMemoryFallback()) {
+      try {
+        this.referenceImages = await removeReferenceImageMeta(refId);
+      } catch {
+        this.referenceImages = this.referenceImages.filter((r) => r.id !== refId);
+      }
+    } else {
+      this.referenceImages = this.referenceImages.filter((r) => r.id !== refId);
+    }
     this.render();
   }
 
@@ -905,10 +1037,18 @@ export class RemixPanelController {
     this.referenceImages = this.referenceImages.map((r) =>
       r.id === refId ? { ...r, role } : r,
     );
-    void this.persistReferenceImages();
+    if (!this.host.isDemoMode && !this.store.isUsingMemoryFallback()) {
+      void updateReferenceImageRole(refId, role).then((latest) => {
+        this.referenceImages = latest;
+      });
+    }
   }
 
   private handleToggleCardIncludeImage(cardId: string): void {
+    if (this.refAttachBusy) {
+      this.host.onShowToast('레퍼런스 이미지 압축이 끝난 뒤 카드 이미지 참조를 변경해 주세요.');
+      return;
+    }
     const card = this.cards.find((c) => c.id === cardId);
     if (!card?.sourceImageAssetId) {
       this.host.onShowToast('원본 이미지가 없는 텍스트 전용 카드입니다.');
@@ -963,21 +1103,24 @@ export class RemixPanelController {
       return;
     }
 
-    if (canOverwrite && active) {
-      this.customRecipes = this.customRecipes.map((r) => (r.id === active.id ? draft : r));
-    } else {
-      this.customRecipes = [...this.customRecipes, draft];
-    }
-
-    this.prefs.activeRecipeId = draft.id;
-    this.lastAppliedDefaultInstruction = draft.defaultInstruction;
-    this.lastAppliedDefaultAvoid = draft.defaultAvoid;
-    this.recipeFormOpen = false;
-    this.recipeNameDraft = '';
-    this.recipeDescDraft = '';
-
     try {
-      await this.persistCustomRecipes();
+      if (this.host.isDemoMode) {
+        if (canOverwrite && active) {
+          this.customRecipes = this.customRecipes.map((r) => (r.id === active.id ? draft : r));
+        } else {
+          this.customRecipes = [...this.customRecipes, draft];
+        }
+      } else {
+        this.customRecipes = await upsertCustomRecipe(draft);
+      }
+
+      this.prefs.activeRecipeId = draft.id;
+      this.lastAppliedDefaultInstruction = draft.defaultInstruction;
+      this.lastAppliedDefaultAvoid = draft.defaultAvoid;
+      this.recipeFormOpen = false;
+      this.recipeNameDraft = '';
+      this.recipeDescDraft = '';
+
       await this.persistPrefs();
       this.host.onShowToast(
         canOverwrite
@@ -997,12 +1140,19 @@ export class RemixPanelController {
       return;
     }
     const deletedName = active.name;
-    this.customRecipes = this.customRecipes.filter((r) => r.id !== active.id);
-    this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
-    this.recipeFormOpen = false;
-    await this.persistCustomRecipes();
-    await this.persistPrefs();
-    this.host.onShowToast(`커스텀 레시피 "${deletedName}"을 삭제했습니다.`);
+    try {
+      if (this.host.isDemoMode) {
+        this.customRecipes = this.customRecipes.filter((r) => r.id !== active.id);
+      } else {
+        this.customRecipes = await deleteCustomRecipeById(active.id);
+      }
+      this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
+      this.recipeFormOpen = false;
+      await this.persistPrefs();
+      this.host.onShowToast(`커스텀 레시피 "${deletedName}"을 삭제했습니다.`);
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : String(err);
+    }
     this.render();
   }
 
@@ -1034,68 +1184,131 @@ export class RemixPanelController {
     try {
       const text = await file.text();
       const existingIds = new Set(this.customRecipes.map((r) => r.id));
-      const imported = importRecipesJson(text, existingIds);
-      this.customRecipes = [...this.customRecipes, ...imported];
-      await this.persistCustomRecipes();
+      const report = importRecipesJsonWithReport(text, existingIds);
+
+      let addedRecipes: RemixRecipe[];
+      if (this.host.isDemoMode) {
+        this.customRecipes = [...this.customRecipes, ...report.recipes];
+        addedRecipes = report.recipes;
+      } else {
+        const merged = await mergeImportedCustomRecipes(report.recipes);
+        this.customRecipes = merged.recipes;
+        addedRecipes = merged.added;
+      }
+
       this.errorMessage = null;
-      this.applyRecipe(imported[0].id);
-      this.host.onShowToast(`커스텀 레시피 ${imported.length}건을 가져왔습니다.`);
+      if (addedRecipes.length > 0) {
+        this.applyRecipe(addedRecipes[0].id);
+      } else {
+        this.render();
+      }
+      const extra: string[] = [];
+      if (report.truncatedCount > 0) {
+        extra.push(`상한 초과 ${report.truncatedCount}건 제외`);
+      }
+      if (report.invalidCount > 0) {
+        extra.push(`형식 오류 ${report.invalidCount}건 건너뜀`);
+      }
+      this.host.onShowToast(
+        extra.length > 0
+          ? `커스텀 레시피 ${addedRecipes.length}건을 가져왔습니다 (${extra.join(' · ')}).`
+          : `커스텀 레시피 ${addedRecipes.length}건을 가져왔습니다.`,
+      );
     } catch (err) {
       this.errorMessage = err instanceof Error ? err.message : String(err);
       this.render();
     }
   }
 
-  private async handleToggleOutputChip(nodeId: string, itemId: string): Promise<void> {
-    if (this.resultDirty) {
-      this.host.onShowToast('수동 편집 중인 내용이 있습니다. 먼저 "수정 커밋"을 누르거나 편집을 되돌려 주세요.');
+  private async applyChipPayloadUpdate(
+    nodeId: string,
+    buildNextOutput: (node: HistoryNode) => HistoryNode['output'],
+  ): Promise<void> {
+    if (this.resultDirty || this.chipSaving) {
+      if (this.resultDirty) {
+        this.host.onShowToast(
+          '수동 편집 중인 내용이 있습니다. 먼저 "수정 커밋"을 누르거나 편집을 되돌려 주세요.',
+        );
+      }
       return;
     }
     const node = this.history.find((n) => n.id === nodeId);
     if (!node) return;
-    const nextOutput = toggleOutputItemDisabled(
-      node.output,
-      itemId,
-      node.inputsSnapshot.outputProfile,
-      this.host.getFormatOptions(),
-    );
-    const updatedNode: HistoryNode = { ...node, output: nextOutput };
-    this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
-    await this.store.saveHistoryNode(updatedNode);
-    if (this.activeNodeId === nodeId) {
-      this.draftsByNodeId.delete(nodeId);
-      this.resultTextDraft = updatedNode.output.composedText;
-      this.resultDirty = false;
+
+    const seqBefore = this.editDraftSeq;
+    this.chipSaving = true;
+    try {
+      const nextOutput = buildNextOutput(node);
+
+      // 커밋된 수동 편집본(manualOverride=true)은 원본 문법·줄바꿈을 영구 보존하기 위해
+      // 제자리 덮어쓰기 대신 원본을 부모로 하는 새 '칩 편집' 자식 노드로 분기 커밋한다.
+      if (node.output.manualOverride) {
+        const committed = commitHistoryNode(this.history, {
+          parentId: node.id,
+          branchLabel: '칩 편집',
+          source: 'manual-edit',
+          inputsSnapshot: { ...node.inputsSnapshot },
+          output: nextOutput,
+          starred: false,
+        });
+        await this.store.saveHistoryNode(committed.created);
+        this.history = committed.nodes;
+        if (this.activeNodeId === nodeId && this.editDraftSeq === seqBefore) {
+          this.draftsByNodeId.delete(nodeId);
+          this.selectHistoryNode(committed.created.id);
+        }
+        this.host.onShowToast('수동 편집 원문을 보존하며 칩 편집 분기 노드를 생성했습니다.');
+        return;
+      }
+
+      const updatedNode: HistoryNode = { ...node, output: nextOutput };
+      await this.store.saveHistoryNode(updatedNode);
+      this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
+      // 저장 대기 중 사용자가 결과 textarea에 새 초안을 작성했다면 덮어쓰지 않고 보존한다.
+      if (this.activeNodeId === nodeId && this.editDraftSeq === seqBefore) {
+        this.draftsByNodeId.delete(nodeId);
+        this.resultTextDraft = updatedNode.output.composedText;
+        this.resultDirty = false;
+      }
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.chipSaving = false;
+      this.render();
     }
-    this.render();
+  }
+
+  private async handleToggleOutputChip(nodeId: string, itemId: string): Promise<void> {
+    await this.applyChipPayloadUpdate(nodeId, (node) =>
+      toggleOutputItemDisabled(
+        node.output,
+        itemId,
+        node.inputsSnapshot.outputProfile,
+        this.host.getFormatOptions(),
+      ),
+    );
   }
 
   private async handleResetOutputChips(nodeId: string): Promise<void> {
-    if (this.resultDirty) {
-      this.host.onShowToast('수동 편집 중인 내용이 있습니다. 먼저 "수정 커밋"을 누르거나 편집을 되돌려 주세요.');
-      return;
-    }
-    const node = this.history.find((n) => n.id === nodeId);
-    if (!node || node.output.disabledItemIds.length === 0) return;
-    const nextOutput = resetOutputDisabledItems(
-      node.output,
-      node.inputsSnapshot.outputProfile,
-      this.host.getFormatOptions(),
+    const target = this.history.find((n) => n.id === nodeId);
+    if (!target || target.output.disabledItemIds.length === 0) return;
+    await this.applyChipPayloadUpdate(nodeId, (node) =>
+      resetOutputDisabledItems(
+        node.output,
+        node.inputsSnapshot.outputProfile,
+        this.host.getFormatOptions(),
+      ),
     );
-    const updatedNode: HistoryNode = { ...node, output: nextOutput };
-    this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
-    await this.store.saveHistoryNode(updatedNode);
-    if (this.activeNodeId === nodeId) {
-      this.draftsByNodeId.delete(nodeId);
-      this.resultTextDraft = updatedNode.output.composedText;
-      this.resultDirty = false;
-    }
-    this.render();
   }
 
   private async handleRunRemix(): Promise<void> {
     if (this.isRunning) {
       this.runAbort?.abort();
+      return;
+    }
+
+    if (this.refAttachBusy) {
+      this.host.onShowToast('레퍼런스 이미지 압축이 끝난 뒤 리믹스를 실행해 주세요.');
       return;
     }
 
@@ -1140,6 +1353,10 @@ export class RemixPanelController {
       if (assembled.missingCount > 0) {
         this.host.onShowToast(
           `원본 에셋을 찾지 못한 이미지 ${assembled.missingCount}장을 제외하고 리믹스를 진행합니다.`,
+        );
+      } else if (assembled.truncatedCount > 0) {
+        this.host.onShowToast(
+          `최대 ${MAX_REMIX_REFERENCE_IMAGES}장 제한으로 초과 이미지 ${assembled.truncatedCount}장을 제외하고 진행합니다.`,
         );
       }
 
@@ -1683,7 +1900,7 @@ export class RemixPanelController {
             checkbox.checked &&
             sel.includeImage &&
             card.sourceImageAssetId &&
-            this.getTotalRefImageCount() >= MAX_REMIX_REFERENCE_IMAGES
+            (this.refAttachBusy || this.getTotalRefImageCount() >= MAX_REMIX_REFERENCE_IMAGES)
           ) {
             sel.includeImage = false;
             this.host.onShowToast(
@@ -1773,7 +1990,7 @@ export class RemixPanelController {
           const hasSourceImg = Boolean(card.sourceImageAssetId);
           const isImgOn = hasSourceImg && sel.includeImage;
           imgRefBtn.className = `remix-imgref-btn${isImgOn ? ' is-active' : ''}`;
-          imgRefBtn.disabled = !hasSourceImg;
+          imgRefBtn.disabled = !hasSourceImg || this.refAttachBusy;
           imgRefBtn.textContent = isImgOn ? '🖼️ 참조 ON' : '🖼️ 참조';
           imgRefBtn.title = hasSourceImg
             ? '이 카드의 원본 이미지도 VLM에 함께 전송합니다 (기본 OFF)'
@@ -1853,6 +2070,7 @@ export class RemixPanelController {
     });
     box.addEventListener('drop', (ev) => {
       ev.preventDefault();
+      ev.stopPropagation();
       this.refDragOver = false;
       box.classList.remove('is-dragover');
       const files = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
@@ -2344,6 +2562,7 @@ export class RemixPanelController {
     editor.setAttribute('aria-label', '리믹스 결과 프롬프트');
     editor.value = this.resultTextDraft;
     editor.addEventListener('input', () => {
+      this.editDraftSeq += 1;
       this.resultTextDraft = editor.value;
       const nextDirty = editor.value.trim() !== active.output.composedText.trim();
       if (nextDirty) {
@@ -2423,13 +2642,23 @@ export class RemixPanelController {
   }
 
   private renderOutputChipDrawer(active: HistoryNode): HTMLElement | null {
-    const totalCount = active.output.tags.length + active.output.naturalDetails.length;
+    const profile = active.inputsSnapshot.outputProfile;
+    const showTags =
+      active.output.tags.length > 0 &&
+      !(profile === 'natural-prose' && active.output.naturalDetails.length > 0);
+    const showDetails =
+      active.output.naturalDetails.length > 0 &&
+      !(profile === 'tags-only' && active.output.tags.length > 0);
+
+    const visibleTags = showTags ? active.output.tags : [];
+    const visibleDetails = showDetails ? active.output.naturalDetails : [];
+    const totalCount = visibleTags.length + visibleDetails.length;
     if (totalCount === 0) return null;
 
     const disabledSet = new Set(active.output.disabledItemIds);
     const disabledCount =
-      active.output.tags.filter((t) => disabledSet.has(makeTagDisableId(t))).length +
-      active.output.naturalDetails.filter((d) => disabledSet.has(d.id)).length;
+      visibleTags.filter((t) => disabledSet.has(makeTagDisableId(t))).length +
+      visibleDetails.filter((d) => disabledSet.has(d.id)).length;
     const activeCount = totalCount - disabledCount;
 
     const wrap = document.createElement('div');
@@ -2480,10 +2709,10 @@ export class RemixPanelController {
       '직접 편집 중인 내용이 있습니다. "수정 커밋"을 저장하거나 되돌린 뒤 칩을 토글할 수 있습니다.';
     wrap.appendChild(dirtyNotice);
 
-    if (active.output.tags.length > 0) {
+    if (visibleTags.length > 0) {
       const tagRow = document.createElement('div');
       tagRow.className = 'remix-chip-row';
-      for (const tag of active.output.tags) {
+      for (const tag of visibleTags) {
         const disableId = makeTagDisableId(tag);
         const isOff = disabledSet.has(disableId);
         const btn = document.createElement('button');
@@ -2498,10 +2727,10 @@ export class RemixPanelController {
       wrap.appendChild(tagRow);
     }
 
-    if (active.output.naturalDetails.length > 0) {
+    if (visibleDetails.length > 0) {
       const detailList = document.createElement('div');
       detailList.className = 'remix-out-detail-list';
-      for (const detail of active.output.naturalDetails) {
+      for (const detail of visibleDetails) {
         const isOff = disabledSet.has(detail.id);
         const btn = document.createElement('button');
         btn.type = 'button';

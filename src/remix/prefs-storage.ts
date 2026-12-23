@@ -138,6 +138,71 @@ export async function saveCustomRecipes(recipes: readonly RemixRecipe[]): Promis
   });
 }
 
+let recipeWriteQueue: Promise<unknown> = Promise.resolve();
+let refImageWriteQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueRecipeWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = recipeWriteQueue.then(task, task);
+  recipeWriteQueue = next.catch(() => {});
+  return next;
+}
+
+function enqueueRefImageWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = refImageWriteQueue.then(task, task);
+  refImageWriteQueue = next.catch(() => {});
+  return next;
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 저장 목록을 다시 읽은 뒤 ID 기준으로 단일 레시피를 추가/수정한다. */
+export function upsertCustomRecipe(recipe: RemixRecipe): Promise<RemixRecipe[]> {
+  return enqueueRecipeWrite(async () => {
+    const clean = sanitizeRemixRecipe(recipe);
+    if (!clean) return loadCustomRecipes();
+    const current = await loadCustomRecipes();
+    const exists = current.some((r) => r.id === clean.id);
+    const next = exists
+      ? current.map((r) => (r.id === clean.id ? clean : r))
+      : [...current, clean];
+    await saveCustomRecipes(next);
+    return next;
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 저장 목록에서 지정 ID의 커스텀 레시피만 제거한다. */
+export function deleteCustomRecipeById(recipeId: string): Promise<RemixRecipe[]> {
+  return enqueueRecipeWrite(async () => {
+    const current = await loadCustomRecipes();
+    const next = current.filter((r) => r.id !== recipeId);
+    await saveCustomRecipes(next);
+    return next;
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 저장 목록과 ID 충돌을 재조정한 뒤 가져온 레시피를 병합 저장한다. */
+export function mergeImportedCustomRecipes(
+  incoming: readonly RemixRecipe[],
+): Promise<{ recipes: RemixRecipe[]; added: RemixRecipe[] }> {
+  return enqueueRecipeWrite(async () => {
+    const current = await loadCustomRecipes();
+    const builtinIds = new Set(BUILTIN_REMIX_RECIPES.map((r) => r.id));
+    const usedIds = new Set<string>([...current.map((r) => r.id), ...builtinIds]);
+    const added: RemixRecipe[] = [];
+    for (let i = 0; i < incoming.length; i += 1) {
+      const clean = sanitizeRemixRecipe(incoming[i]);
+      if (!clean) continue;
+      let finalId = clean.id;
+      if (usedIds.has(finalId)) {
+        finalId = `user-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      usedIds.add(finalId);
+      added.push({ ...clean, id: finalId, builtin: false });
+    }
+    const next = [...current, ...added];
+    await saveCustomRecipes(next);
+    return { recipes: next, added };
+  });
+}
+
 const VALID_REF_ROLES = new Set<ReferenceImageRole>([
   'free',
   'style-color',
@@ -201,5 +266,57 @@ export async function saveReferenceImageMetas(
     .slice(0, MAX_REMIX_REFERENCE_IMAGES);
   await chrome.storage.local.set({
     [STORAGE_KEYS.REMIX_REF_IMAGES]: clean,
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 레퍼런스 목록을 재조회한 뒤 새 메타를 합산 한도 내에서 병합 저장한다. */
+export function appendReferenceImageMetas(
+  added: readonly ReferenceImageMeta[],
+  maxAllowedTotal = MAX_REMIX_REFERENCE_IMAGES,
+): Promise<{ metas: ReferenceImageMeta[]; accepted: ReferenceImageMeta[]; dropped: ReferenceImageMeta[] }> {
+  return enqueueRefImageWrite(async () => {
+    const current = await loadReferenceImageMetas();
+    const seen = new Set(current.map((m) => m.id));
+    const cap = Math.max(0, Math.min(MAX_REMIX_REFERENCE_IMAGES, maxAllowedTotal));
+    const next = [...current];
+    const accepted: ReferenceImageMeta[] = [];
+    const dropped: ReferenceImageMeta[] = [];
+
+    for (const raw of added) {
+      const clean = sanitizeReferenceImageMeta(raw);
+      if (!clean || seen.has(clean.id)) continue;
+      if (next.length >= cap) {
+        dropped.push(clean);
+        continue;
+      }
+      seen.add(clean.id);
+      next.push(clean);
+      accepted.push(clean);
+    }
+    await saveReferenceImageMetas(next);
+    return { metas: next, accepted, dropped };
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 레퍼런스 목록에서 지정 ID만 제거한다. */
+export function removeReferenceImageMeta(refId: string): Promise<ReferenceImageMeta[]> {
+  return enqueueRefImageWrite(async () => {
+    const current = await loadReferenceImageMetas();
+    const next = current.filter((m) => m.id !== refId);
+    await saveReferenceImageMetas(next);
+    return next;
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 최신 레퍼런스 목록에서 지정 ID의 역할만 갱신한다. */
+export function updateReferenceImageRole(
+  refId: string,
+  role: ReferenceImageRole,
+): Promise<ReferenceImageMeta[]> {
+  return enqueueRefImageWrite(async () => {
+    const current = await loadReferenceImageMetas();
+    const next = current.map((m) => (m.id === refId ? { ...m, role } : m));
+    await saveReferenceImageMetas(next);
+    return next;
   });
 }

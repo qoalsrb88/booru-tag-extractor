@@ -2829,7 +2829,9 @@ function bindEvents(): void {
 
   document.addEventListener('dragover', (ev) => {
     ev.preventDefault();
-    dom.targetCard.classList.add('is-dragover');
+    if (state.activeTab !== 'remix') {
+      dom.targetCard.classList.add('is-dragover');
+    }
   });
   document.addEventListener('dragleave', (ev) => {
     if (ev.relatedTarget === null) {
@@ -2837,8 +2839,13 @@ function bindEvents(): void {
     }
   });
   document.addEventListener('drop', (ev) => {
-    ev.preventDefault();
     dom.targetCard.classList.remove('is-dragover');
+    // 리믹스 탭이 활성이거나 하위 드롭존이 이미 처리한 이벤트는 태그 추출로 넘기지 않는다.
+    if (state.activeTab === 'remix' || ev.defaultPrevented) {
+      ev.preventDefault();
+      return;
+    }
+    ev.preventDefault();
     const files = Array.from(ev.dataTransfer?.files ?? []);
     const imgFile = files.find((f) => f.type.startsWith('image/'));
     if (imgFile) {
@@ -2847,6 +2854,8 @@ function bindEvents(): void {
   });
 
   document.addEventListener('paste', (ev) => {
+    // 리믹스 탭 활성 중 클립보드 이미지는 리믹스 레퍼런스 첨부 전용으로 처리한다.
+    if (state.activeTab === 'remix') return;
     const items = Array.from(ev.clipboardData?.items ?? []);
     const imgItem = items.find((it) => it.type.startsWith('image/'));
     const file = imgItem?.getAsFile();
@@ -3686,6 +3695,12 @@ function bindEvents(): void {
           changes[STORAGE_KEYS.VLM_SECRETS].newValue as VlmSecrets | undefined,
         );
         changed = true;
+      }
+      if (changes[STORAGE_KEYS.REMIX_RECIPES] || changes[STORAGE_KEYS.REMIX_REF_IMAGES]) {
+        void remixController?.syncStorageChanges({
+          recipesChanged: Boolean(changes[STORAGE_KEYS.REMIX_RECIPES]),
+          refImagesChanged: Boolean(changes[STORAGE_KEYS.REMIX_REF_IMAGES]),
+        });
       }
       if (changed) {
         renderVlmProviderOptions();

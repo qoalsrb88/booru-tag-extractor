@@ -169,7 +169,17 @@ export function parseEditedPromptWithBaseline(
   const v5Details: RemixNaturalDetail[] = [];
   const seenTags = new Set<string>();
   const seenDetails = new Set<string>();
+  const usedDetailIds = new Set<string>(baseDetails.map((d) => d.id).filter(Boolean));
   let customDetailIdx = 0;
+  const nextUniqueDetailId = (): string => {
+    while (usedDetailIds.has(`manual-d-${customDetailIdx}`)) {
+      customDetailIdx += 1;
+    }
+    const id = `manual-d-${customDetailIdx}`;
+    usedDetailIds.add(id);
+    customDetailIdx += 1;
+    return id;
+  };
 
   const lines = editedText
     .split(/\r?\n+/)
@@ -235,7 +245,7 @@ export function parseEditedPromptWithBaseline(
         v5Details.push(
           matched
             ? { ...matched }
-            : { id: `manual-d-${customDetailIdx++}`, category: 'general', text },
+            : { id: nextUniqueDetailId(), category: 'general', text },
         );
       }
       continue;
@@ -263,7 +273,7 @@ export function parseEditedPromptWithBaseline(
           v5Details.push(
             matchedBase
               ? { ...matchedBase }
-              : { id: `manual-d-${customDetailIdx++}`, category: 'general', text: part },
+              : { id: nextUniqueDetailId(), category: 'general', text: part },
           );
         }
       } else if (!seenTags.has(key)) {
@@ -407,13 +417,16 @@ export function composeRemixOutputText(
   const trailingComma = opts?.trailingComma ?? false;
 
   if (profile === 'tags-only') {
-    if (activeTags.length === 0) return activeDetails.join(', ');
+    if (output.tags.length === 0) {
+      return activeDetails.join(', ');
+    }
+    if (activeTags.length === 0) return '';
     const joined = activeTags.join(', ');
     return trailingComma ? `${joined},` : joined;
   }
 
   if (profile === 'natural-prose') {
-    if (activeDetails.length > 0) {
+    if (output.naturalDetails.length > 0) {
       return activeDetails.join('\n');
     }
     return activeTags.join(', ');
