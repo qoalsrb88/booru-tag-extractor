@@ -5,6 +5,7 @@ import {
   MAX_REMIX_REFERENCE_IMAGES,
   RemixEngine,
   composeRemixOutputText,
+  diffRemixOutputs,
   exportRecipesJson,
   getVariantGroupNodes,
   importRecipesJsonWithReport,
@@ -564,14 +565,16 @@ describe('Phase 2 — 모드 B 1차 교차 리뷰 회귀 검증', () => {
       expect(forkedChild.branchLabel).toBe('칩 편집');
       expect(forkedChild.output.disabledItemIds).toContain(makeTagDisableId('1girl'));
 
-      // 칩 저장 대기 중 새 텍스트 입력 시 저장 완료가 초안을 덮어쓰지 않아야 함
+      // 칩 저장 대기 중 새 텍스트 입력 시 저장 완료 및 재렌더링 이후에도 초안과 dirty 상태가 유지되어야 함
       let resolveDelayedSave!: () => void;
+      let saveFinished = false;
       const origSave = store.saveHistoryNode.bind(store);
       vi.spyOn(store, 'saveHistoryNode').mockImplementationOnce(async (node) => {
         await new Promise<void>((resolve) => {
           resolveDelayedSave = resolve;
         });
         await origSave(node);
+        saveFinished = true;
       });
 
       const scoreChip = Array.from(
@@ -585,11 +588,129 @@ describe('Phase 2 — 모드 B 1차 교차 리뷰 회귀 검증', () => {
 
       resolveDelayedSave();
       await vi.waitFor(() => {
-        const currentTa = container.querySelector<HTMLTextAreaElement>('.remix-result-textarea')!;
-        expect(currentTa.value).toBe('my brand new manual edit while saving');
+        expect(saveFinished).toBe(true);
       });
+      // finally { this.render() } 마이크로태스크 플러시 후 검증
+      await new Promise((r) => setTimeout(r, 0));
+      const currentTa = container.querySelector<HTMLTextAreaElement>('.remix-result-textarea')!;
+      expect(currentTa.value).toBe('my brand new manual edit while saving');
+      const commitBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent === '수정 커밋',
+      )!;
+      expect(commitBtn.disabled).toBe(false);
 
       controller.destroy();
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('2차 리뷰 회귀: 칩 편집 Diff 반영, natural-prose 빈 출력 승격 차단, 중복 ID 비활성 승계, Web Locks 사용을 검증한다', async () => {
+    // 1) diffRemixOutputs가 disabledItemIds를 반영해 칩 편집 분기의 제거 태그를 정확히 보고함
+    const parentOut = {
+      tags: ['1girl', 'silver hair', 'blue eyes'],
+      naturalDetails: [],
+      disabledItemIds: [],
+    };
+    const childOut = {
+      tags: ['1girl', 'silver hair', 'blue eyes'],
+      naturalDetails: [],
+      disabledItemIds: [makeTagDisableId('1girl')],
+    };
+    const chipDiff = diffRemixOutputs(parentOut, childOut);
+    expect(chipDiff.removedTags).toEqual(['1girl']);
+    expect(chipDiff.addedTags).toEqual([]);
+
+    // 2) natural-prose 결과에서 모든 문장을 끄면 숨겨진 요약 태그가 재료 카드로 승격되지 않고 차단됨
+    const store = new MemoryRemixStore();
+    const engine = new RemixEngine({
+      store,
+      transport: { complete: vi.fn() },
+    });
+    const proseNode: HistoryNode = {
+      id: 'hn-prose',
+      rootId: 'hn-prose',
+      parentId: null,
+      source: 'llm',
+      inputsSnapshot: {
+        cards: [],
+        referenceImageCount: 0,
+        creativity: 'balanced',
+        outputProfile: 'natural-prose',
+        conflictPolicy: 'harmonize',
+        lockedSlots: [],
+        instruction: '',
+        avoid: '',
+      },
+      output: {
+        tags: ['1girl', 'hidden anchor'],
+        naturalDetails: [{ id: 'p-1', text: 'A moonlit swordswoman in dark silk.' }],
+        disabledItemIds: ['p-1'],
+        composedText: '',
+      },
+      starred: false,
+      createdAt: 1000,
+    };
+    await expect(engine.promoteNodeToCard(proseNode)).rejects.toThrow(/비어 있어/);
+
+    // 3) 기존 중복 디테일 ID(manual-d-0)가 비활성 상태였던 노드 로드 시 보정된 ID도 비활성 승계
+    const mock = installMockChromeStorage();
+    try {
+      const dupStore = new MemoryRemixStore();
+      await dupStore.saveHistoryNode({
+        ...proseNode,
+        id: 'hn-dup',
+        rootId: 'hn-dup',
+        inputsSnapshot: { ...proseNode.inputsSnapshot, outputProfile: 'novelai-v5-hybrid' },
+        output: {
+          tags: ['1girl'],
+          naturalDetails: [
+            { id: 'manual-d-0', text: 'first sentence hidden by user' },
+            { id: 'manual-d-0', text: 'second sentence also hidden by user' },
+          ],
+          disabledItemIds: ['manual-d-0'],
+          composedText: '1girl',
+        },
+      });
+      const { container, controller } = createPanelHost({
+        isDemoMode: false,
+        storeOverride: dupStore,
+      });
+      await controller.init();
+      container.querySelector<HTMLButtonElement>('.remix-chip-drawer .fold-head-btn')!.click();
+      const detailBtns = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.remix-out-detail-chip'),
+      );
+      expect(detailBtns).toHaveLength(2);
+      expect(detailBtns.every((b) => b.classList.contains('is-disabled'))).toBe(true);
+      controller.destroy();
+
+      // 4) Web Locks API 존재 시 창 간 배타 락으로 레시피 저장이 감싸지는지 검증
+      const lockNames: string[] = [];
+      const prevLocks = (navigator as { locks?: unknown }).locks;
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: {
+          request: async (name: string, cb: () => Promise<unknown>) => {
+            lockNames.push(name);
+            return cb();
+          },
+        },
+      });
+      try {
+        await upsertCustomRecipe({
+          ...BUILTIN_REMIX_RECIPES[1],
+          id: 'lock-test-rec',
+          name: '락 테스트',
+          builtin: false,
+        });
+        expect(lockNames.some((n) => n.includes('remixRecipes'))).toBe(true);
+      } finally {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: prevLocks,
+        });
+      }
     } finally {
       mock.restore();
     }

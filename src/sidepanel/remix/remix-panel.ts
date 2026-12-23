@@ -61,8 +61,8 @@ import {
   loadReferenceImageMetas,
   loadRemixPrefs,
   mergeImportedCustomRecipes,
+  pruneReferenceImageMetasByIds,
   removeReferenceImageMeta,
-  saveReferenceImageMetas,
   saveRemixPrefs,
   updateReferenceImageRole,
   upsertCustomRecipe,
@@ -260,6 +260,7 @@ export class RemixPanelController {
           this.referenceImages = loadedRefs;
         } else {
           const validRefs: ReferenceImageMeta[] = [];
+          const missingIds = new Set<string>();
           let hadLookupError = false;
           for (const meta of loadedRefs) {
             try {
@@ -270,19 +271,20 @@ export class RemixPanelController {
               } else if (asset?.dataUrl) {
                 this.thumbUrlCache.set(meta.id, asset.dataUrl);
                 validRefs.push(meta);
+              } else {
+                missingIds.add(meta.id);
               }
             } catch {
               hadLookupError = true;
               validRefs.push(meta);
             }
           }
-          this.referenceImages = hadLookupError ? loadedRefs : validRefs;
-          if (
-            !hadLookupError &&
-            !this.store.isUsingMemoryFallback() &&
-            validRefs.length !== loadedRefs.length
-          ) {
-            void this.persistReferenceImages();
+          if (!hadLookupError && !this.store.isUsingMemoryFallback() && missingIds.size > 0) {
+            this.referenceImages = await pruneReferenceImageMetasByIds(missingIds).catch(
+              () => validRefs,
+            );
+          } else {
+            this.referenceImages = hadLookupError ? loadedRefs : validRefs;
           }
         }
 
@@ -357,11 +359,12 @@ export class RemixPanelController {
     }
   }
 
-  /** 과거 노드에 중복된 자연어 디테일 ID가 있는 경우 고유 ID로 안전 보정한다. */
+  /** 과거 노드에 중복된 자연어 디테일 ID가 있는 경우 고유 ID로 보정하고 비활성 상태도 승계한다. */
   private dedupeNodeDetailIds(node: HistoryNode): HistoryNode {
     const details = node.output.naturalDetails;
     if (details.length <= 1) return node;
     const seen = new Set<string>();
+    const disabledSet = new Set(node.output.disabledItemIds);
     let changed = false;
     const nextDetails = details.map((detail, idx) => {
       let id = detail.id;
@@ -370,6 +373,9 @@ export class RemixPanelController {
         let suffix = idx;
         while (seen.has(`${detail.id || 'det'}-${suffix}`)) suffix += 1;
         id = `${detail.id || 'det'}-${suffix}`;
+        if (detail.id && disabledSet.has(detail.id)) {
+          disabledSet.add(id);
+        }
       }
       seen.add(id);
       return id === detail.id ? detail : { ...detail, id };
@@ -380,6 +386,7 @@ export class RemixPanelController {
       output: {
         ...node.output,
         naturalDetails: nextDetails,
+        disabledItemIds: Array.from(disabledSet),
       },
     };
   }
@@ -393,11 +400,20 @@ export class RemixPanelController {
     let updated = false;
     if (opts.recipesChanged) {
       try {
+        const prevActive = this.getActiveRecipe();
         this.customRecipes = await loadCustomRecipes();
-        if (!this.getAllRecipes().some((r) => r.id === this.prefs.activeRecipeId)) {
-          this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
+        const nextActive = this.getAllRecipes().find((r) => r.id === this.prefs.activeRecipeId);
+        if (!nextActive) {
+          this.applyRecipe(BUILTIN_REMIX_RECIPES[1].id);
+        } else if (
+          !nextActive.builtin &&
+          prevActive &&
+          JSON.stringify(prevActive) !== JSON.stringify(nextActive)
+        ) {
+          this.applyRecipe(nextActive.id);
+        } else {
+          updated = true;
         }
-        updated = true;
       } catch {
         // 동기화 실패는 기존 메모리 상태 유지
       }
@@ -895,11 +911,6 @@ export class RemixPanelController {
   private async persistPrefs(): Promise<void> {
     if (this.host.isDemoMode) return;
     await saveRemixPrefs(this.prefs);
-  }
-
-  private async persistReferenceImages(): Promise<void> {
-    if (this.host.isDemoMode || this.store.isUsingMemoryFallback()) return;
-    await saveReferenceImageMetas(this.referenceImages);
   }
 
   private async handleAttachReferenceFiles(files: readonly Blob[]): Promise<void> {
@@ -2514,7 +2525,7 @@ export class RemixPanelController {
     promoteBtn.className = 'btn btn-ghost btn-sm';
     promoteBtn.textContent = '+ 카드 승격';
     promoteBtn.title = '이 리믹스 결과를 다시 재료 카드로 올려 연쇄 리믹스합니다';
-    promoteBtn.disabled = !active;
+    promoteBtn.disabled = !active || !this.resultTextDraft.trim();
     promoteBtn.addEventListener('click', () => void this.handlePromoteActiveNode());
 
     actions.append(promoteBtn, copyBtn);
@@ -2571,6 +2582,7 @@ export class RemixPanelController {
         this.draftsByNodeId.delete(active.id);
       }
       copyBtn.disabled = !this.resultTextDraft.trim();
+      promoteBtn.disabled = !this.resultTextDraft.trim();
       if (nextDirty !== this.resultDirty) {
         this.resultDirty = nextDirty;
         commitBtn.disabled = !this.resultDirty;

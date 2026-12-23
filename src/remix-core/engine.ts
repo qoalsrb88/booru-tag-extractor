@@ -6,7 +6,7 @@ import { commitHistoryNode, createNodeId } from './history-tree';
 import { buildRemixPrompts, parseRemixResponse } from './prompt-compiler';
 import {
   composeRemixOutputText,
-  makeTagDisableId,
+  getEffectiveOutputItems,
   parseEditedPromptWithBaseline,
   parseRawPromptText,
 } from './slots';
@@ -147,25 +147,26 @@ export class RemixEngine {
 
   /** 히스토리 노드의 결과를 다시 재료 카드로 승격(재귀 리믹스)한다. */
   async promoteNodeToCard(node: HistoryNode, title?: string): Promise<MaterialCard> {
-    const activeDisabled = new Set(node.output.disabledItemIds);
-    const activeTags = node.output.tags.filter(
-      (t) => !activeDisabled.has(makeTagDisableId(t)),
-    );
-    const activeDetails = node.output.naturalDetails.filter(
-      (d) => !activeDisabled.has(d.id),
+    const effective = getEffectiveOutputItems(
+      node.output,
+      node.inputsSnapshot.outputProfile,
     );
 
     const parsedFromManual =
       node.output.manualOverride && node.output.composedText.trim()
         ? parseEditedPromptWithBaseline(node.output.composedText, {
-            baseDetails: activeDetails,
-            baseTags: activeTags,
+            baseDetails: effective.naturalDetails,
+            baseTags: effective.tags,
             outputProfile: node.inputsSnapshot.outputProfile,
           })
         : null;
 
-    const finalTags = parsedFromManual ? parsedFromManual.tags : activeTags;
-    const finalDetails = parsedFromManual ? parsedFromManual.v5Details : activeDetails;
+    const finalTags = parsedFromManual ? parsedFromManual.tags : effective.tags;
+    const finalDetails = parsedFromManual ? parsedFromManual.v5Details : effective.naturalDetails;
+
+    if (finalTags.length === 0 && finalDetails.length === 0) {
+      throw new Error('활성화된 프롬프트 내용이 비어 있어 재료 카드로 승격할 수 없습니다.');
+    }
 
     return this.createMaterialCard({
       title: title?.trim() || `리믹스 승격 (${node.inputsSnapshot.creativity})`,

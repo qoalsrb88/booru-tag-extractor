@@ -138,19 +138,53 @@ export async function saveCustomRecipes(recipes: readonly RemixRecipe[]): Promis
   });
 }
 
+const LOCK_REMIX_RECIPES = 'booruTagExtractor.lock.remixRecipes.v1';
+const LOCK_REMIX_REF_IMAGES = 'booruTagExtractor.lock.remixRefImages.v1';
+
 let recipeWriteQueue: Promise<unknown> = Promise.resolve();
 let refImageWriteQueue: Promise<unknown> = Promise.resolve();
 
+/**
+ * 동일 오리진의 다중 Chrome 창 사이드패널 간 읽기-수정-쓰기를 직렬화한다.
+ * Web Locks API 지원 브라우저에서는 프로세스·창 간 배타 락으로 보호하고,
+ * 미지원 환경(단위 테스트 등)에서는 인프로세스 큐로 안전 폴백한다.
+ */
+function runWithCrossWindowLock<T>(
+  lockName: string,
+  enqueueLocal: (fn: () => Promise<T>) => Promise<T>,
+  task: () => Promise<T>,
+): Promise<T> {
+  return enqueueLocal(() => {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (locks && typeof locks.request === 'function') {
+      return locks.request(lockName, () => task()) as Promise<T>;
+    }
+    return task();
+  });
+}
+
 function enqueueRecipeWrite<T>(task: () => Promise<T>): Promise<T> {
-  const next = recipeWriteQueue.then(task, task);
-  recipeWriteQueue = next.catch(() => {});
-  return next;
+  return runWithCrossWindowLock(
+    LOCK_REMIX_RECIPES,
+    (fn) => {
+      const next = recipeWriteQueue.then(fn, fn);
+      recipeWriteQueue = next.catch(() => {});
+      return next;
+    },
+    task,
+  );
 }
 
 function enqueueRefImageWrite<T>(task: () => Promise<T>): Promise<T> {
-  const next = refImageWriteQueue.then(task, task);
-  refImageWriteQueue = next.catch(() => {});
-  return next;
+  return runWithCrossWindowLock(
+    LOCK_REMIX_REF_IMAGES,
+    (fn) => {
+      const next = refImageWriteQueue.then(fn, fn);
+      refImageWriteQueue = next.catch(() => {});
+      return next;
+    },
+    task,
+  );
 }
 
 /** 다중 창 덮어쓰기 방지: 최신 저장 목록을 다시 읽은 뒤 ID 기준으로 단일 레시피를 추가/수정한다. */
@@ -304,6 +338,21 @@ export function removeReferenceImageMeta(refId: string): Promise<ReferenceImageM
     const current = await loadReferenceImageMetas();
     const next = current.filter((m) => m.id !== refId);
     await saveReferenceImageMetas(next);
+    return next;
+  });
+}
+
+/** 다중 창 덮어쓰기 방지: 지정된 누락 ID 목록만 안전하게 정리하고 다른 창이 추가한 최신 항목은 보존한다. */
+export function pruneReferenceImageMetasByIds(
+  missingIds: ReadonlySet<string>,
+): Promise<ReferenceImageMeta[]> {
+  return enqueueRefImageWrite(async () => {
+    const current = await loadReferenceImageMetas();
+    if (missingIds.size === 0) return current;
+    const next = current.filter((m) => !missingIds.has(m.id));
+    if (next.length !== current.length) {
+      await saveReferenceImageMetas(next);
+    }
     return next;
   });
 }

@@ -444,27 +444,67 @@ export function composeRemixOutputText(
   return sections.join('\n');
 }
 
-/** 두 리믹스 결과 간의 추가/제거된 태그 및 자연어 디테일 차이를 계산한다. */
+/**
+ * 출력 프로필과 `disabledItemIds`를 반영해 실제 최종 출력에 기여하는 활성 태그·자연어 항목만 반환한다.
+ */
+export function getEffectiveOutputItems(
+  output: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+    disabledItemIds?: readonly string[];
+  },
+  profile: RemixOutputProfile,
+): {
+  tags: string[];
+  naturalDetails: RemixNaturalDetail[];
+} {
+  const disabled = new Set(output.disabledItemIds ?? []);
+  const activeTags = output.tags.filter((tag) => !disabled.has(makeTagDisableId(tag)));
+  const activeDetails = output.naturalDetails.filter((detail) => !disabled.has(detail.id));
+
+  if (profile === 'tags-only' && output.tags.length > 0) {
+    return { tags: activeTags, naturalDetails: [] };
+  }
+  if (profile === 'natural-prose' && output.naturalDetails.length > 0) {
+    return { tags: [], naturalDetails: activeDetails };
+  }
+  return { tags: activeTags, naturalDetails: activeDetails };
+}
+
+/** 두 리믹스 결과 간의 추가/제거된 활성 태그 및 자연어 디테일 차이를 계산한다. */
 export function diffRemixOutputs(
-  prev: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> | null | undefined,
-  next: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'>,
+  prev:
+    | (Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+        disabledItemIds?: readonly string[];
+      })
+    | null
+    | undefined,
+  next: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+    disabledItemIds?: readonly string[];
+  },
 ): RemixDiffResult {
+  const nextDisabled = new Set(next.disabledItemIds ?? []);
+  const nextActiveTags = next.tags.filter((t) => !nextDisabled.has(makeTagDisableId(t)));
+  const nextActiveDetails = next.naturalDetails.filter((d) => !nextDisabled.has(d.id));
+
   if (!prev) {
     return {
-      addedTags: [...next.tags],
+      addedTags: [...nextActiveTags],
       removedTags: [],
-      addedDetails: next.naturalDetails.map((d) => d.text),
+      addedDetails: nextActiveDetails.map((d) => d.text),
       removedDetails: [],
     };
   }
 
+  const prevDisabled = new Set(prev.disabledItemIds ?? []);
+  const prevActiveTags = prev.tags.filter((t) => !prevDisabled.has(makeTagDisableId(t)));
+  const prevActiveDetails = prev.naturalDetails.filter((d) => !prevDisabled.has(d.id));
+
   const prevTagMap = new Map<string, string>();
-  for (const t of prev.tags) {
+  for (const t of prevActiveTags) {
     const key = tagComparisonKey(t);
     if (key && !prevTagMap.has(key)) prevTagMap.set(key, t);
   }
   const nextTagMap = new Map<string, string>();
-  for (const t of next.tags) {
+  for (const t of nextActiveTags) {
     const key = tagComparisonKey(t);
     if (key && !nextTagMap.has(key)) nextTagMap.set(key, t);
   }
@@ -479,12 +519,12 @@ export function diffRemixOutputs(
   }
 
   const prevDetailMap = new Map<string, string>();
-  for (const d of prev.naturalDetails) {
+  for (const d of prevActiveDetails) {
     const key = tagComparisonKey(d.text);
     if (key && !prevDetailMap.has(key)) prevDetailMap.set(key, d.text);
   }
   const nextDetailMap = new Map<string, string>();
-  for (const d of next.naturalDetails) {
+  for (const d of nextActiveDetails) {
     const key = tagComparisonKey(d.text);
     if (key && !nextDetailMap.has(key)) nextDetailMap.set(key, d.text);
   }
