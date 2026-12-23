@@ -119,7 +119,9 @@ if (!manifest.version || manifest.version !== pkg.version) {
 const version = manifest.version;
 const tag = `v${version}`;
 const zipName = `booru-tag-extractor-${tag}.zip`;
+const latestZipName = 'booru-tag-extractor-latest.zip';
 const zipPath = resolve(RELEASE_DIR, zipName);
+const latestZipPath = resolve(RELEASE_DIR, latestZipName);
 const shaPath = resolve(RELEASE_DIR, `${zipName}.sha256`);
 const latestJsonPath = resolve(RELEASE_DIR, 'latest.json');
 
@@ -244,7 +246,8 @@ execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Co
   stdio: 'inherit',
 });
 
-// 5. SHA-256 및 latest.json 생성
+// 5. 영구 최신 고정명 복사본(latest ZIP), SHA-256 및 latest.json 생성
+copyFileSync(zipPath, latestZipPath);
 const sha256 = sha256File(zipPath);
 writeFileSync(shaPath, `${sha256} *${zipName}\n`, 'utf8');
 
@@ -254,6 +257,7 @@ const latestManifest = {
   publishedAt: new Date().toISOString(),
   zipName,
   downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${zipName}`,
+  latestZipDownloadUrl: `https://github.com/${GITHUB_REPO}/releases/latest/download/${latestZipName}`,
   releaseUrl: `https://github.com/${GITHUB_REPO}/releases/tag/${tag}`,
   sha256,
   ...(notes ? { notes } : {}),
@@ -265,11 +269,12 @@ rmSync(STAGE_ROOT, { recursive: true, force: true });
 
 console.log('');
 console.log(`✅ 릴리스 패키지 생성 완료 (${tag}):`);
-console.log(`   - ZIP:    ${join('release', zipName)}`);
-console.log(`   - SHA256: ${sha256}`);
-console.log(`   - JSON:   ${join('release', 'latest.json')}`);
+console.log(`   - ZIP:        ${join('release', zipName)}`);
+console.log(`   - Latest ZIP: ${join('release', latestZipName)}`);
+console.log(`   - SHA256:     ${sha256}`);
+console.log(`   - JSON:       ${join('release', 'latest.json')}`);
 console.log('');
 console.log('다음 명령으로 GitHub Releases에 게시할 수 있습니다:');
 console.log(
-  `gh release create ${tag} "${zipPath}" "${latestJsonPath}" "${shaPath}" --title "Booru Tag Extractor ${tag}" --notes "${notes || `${tag} 릴리스`}"`,
+  `gh release create ${tag} "${zipPath}" "${latestZipPath}" "${latestJsonPath}" "${shaPath}" --title "Booru Tag Extractor ${tag}" --notes "${notes || `${tag} 릴리스`}"`,
 );
