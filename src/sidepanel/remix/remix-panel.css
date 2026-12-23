@@ -607,6 +607,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .remix-tiny-btn {
@@ -617,6 +619,7 @@
   color: var(--text-muted);
   font-size: 10px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -628,4 +631,429 @@
 .remix-tiny-btn.is-starred {
   color: #fbbf24;
   border-color: rgba(251, 191, 36, 0.5);
+}
+
+.remix-tiny-btn.remix-tiny-danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.remix-tiny-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Phase 2: 툴바 스택 및 커스텀 레시피 관리 바 */
+.remix-toolbar-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remix-recipe-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.remix-recipe-form-btns {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Phase 2: 카드별 이미지 참조 ON/OFF 버튼 */
+.remix-imgref-btn {
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: var(--t-micro);
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.remix-imgref-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.remix-imgref-btn.is-active {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
+.remix-imgref-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Phase 2: 멀티 레퍼런스 이미지 드롭존 & 썸네일 스트립 */
+.remix-ref-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.remix-ref-zone.is-dragover {
+  border-color: rgba(192, 132, 252, 0.85);
+  background: rgba(168, 85, 247, 0.12);
+}
+
+.remix-ref-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-micro);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.remix-ref-hint {
+  font-size: var(--t-micro);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.remix-cardref-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.remix-ref-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.remix-ref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.remix-ref-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.remix-ref-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.remix-ref-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.remix-ref-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.remix-ref-del:hover {
+  background: rgba(239, 68, 68, 0.9);
+}
+
+.remix-ref-role-select {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 10px;
+  font-family: inherit;
+}
+
+.remix-ref-cap {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Phase 2: 2단 세그먼트 (1안 / 3안 비교) */
+.remix-two-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+/* Phase 2: 3안 결과 비교 탭 */
+.remix-variant-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.remix-variant-tab {
+  border: none;
+  border-radius: 5px;
+  padding: 5px 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.remix-variant-tab:hover {
+  color: var(--text);
+}
+
+.remix-variant-tab.is-active {
+  background: rgba(168, 85, 247, 0.28);
+  color: #f3e8ff;
+}
+
+.remix-variant-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.2);
+  border: 1px solid rgba(192, 132, 252, 0.4);
+  color: #e9d5ff;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* Phase 2: 결과 칩 개별 ON/OFF 드로어 */
+.remix-chip-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.remix-chip-drawer .fold-head-btn {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+.remix-chip-dirty-note {
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.remix-out-chip {
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  background: rgba(59, 130, 246, 0.14);
+  color: #dbeafe;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.remix-out-chip:hover:not(:disabled) {
+  border-color: rgba(147, 197, 253, 0.8);
+}
+
+.remix-out-chip.is-disabled {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+.remix-out-chip:disabled,
+.remix-out-detail-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.remix-out-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remix-out-detail-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(192, 132, 252, 0.35);
+  background: rgba(168, 85, 247, 0.1);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+
+.remix-out-detail-chip:hover:not(:disabled) {
+  border-color: rgba(216, 180, 254, 0.72);
+}
+
+.remix-out-detail-chip.is-disabled {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+
+.remix-out-detail-chip.is-disabled .remix-out-detail-en {
+  text-decoration: line-through;
+}
+
+.remix-out-detail-en {
+  font-size: var(--t-micro);
+  line-height: 1.38;
+}
+
+.remix-out-detail-ko {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+/* Phase 2: 고급 히스토리 상세 Diff 뷰 */
+.remix-diff-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.remix-diff-toggle-btn:hover,
+.remix-diff-toggle-btn.is-open {
+  border-color: rgba(96, 165, 250, 0.6);
+  color: var(--text);
+}
+
+.remix-diff-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 3px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.remix-diff-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.remix-diff-chip {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.remix-diff-chip.is-add {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.remix-diff-chip.is-del {
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  color: #fca5a5;
+  text-decoration: line-through;
+}
+
+.remix-diff-line {
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remix-diff-line.is-add {
+  color: #6ee7b7;
+}
+
+.remix-diff-line.is-del {
+  color: #fca5a5;
+  text-decoration: line-through;
 }

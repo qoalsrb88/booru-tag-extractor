@@ -4,7 +4,10 @@
  */
 import {
   BUILTIN_REMIX_RECIPES,
+  MAX_REMIX_REFERENCE_IMAGES,
   sanitizeRemixRecipe,
+  type ReferenceImageMeta,
+  type ReferenceImageRole,
   type RemixConflictPolicy,
   type RemixCreativityMode,
   type RemixOutputProfile,
@@ -132,5 +135,71 @@ export async function saveCustomRecipes(recipes: readonly RemixRecipe[]): Promis
     .filter((r): r is RemixRecipe => r !== null);
   await chrome.storage.local.set({
     [STORAGE_KEYS.REMIX_RECIPES]: clean,
+  });
+}
+
+const VALID_REF_ROLES = new Set<ReferenceImageRole>([
+  'free',
+  'style-color',
+  'outfit-material',
+  'pose-composition',
+  'background-mood',
+]);
+
+export function sanitizeReferenceImageMeta(raw: unknown): ReferenceImageMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 80) : '';
+  const mimeType =
+    typeof rec.mimeType === 'string' && rec.mimeType.startsWith('image/')
+      ? rec.mimeType.slice(0, 40)
+      : '';
+  if (!id || !mimeType) return null;
+
+  const role = VALID_REF_ROLES.has(rec.role as ReferenceImageRole)
+    ? (rec.role as ReferenceImageRole)
+    : 'free';
+  const label =
+    typeof rec.label === 'string' && rec.label.trim()
+      ? rec.label.trim().slice(0, 60)
+      : undefined;
+
+  return {
+    id,
+    role,
+    ...(label ? { label } : {}),
+    mimeType,
+    ...(typeof rec.width === 'number' && rec.width >= 0 ? { width: rec.width } : {}),
+    ...(typeof rec.height === 'number' && rec.height >= 0 ? { height: rec.height } : {}),
+    ...(typeof rec.byteLength === 'number' && rec.byteLength >= 0
+      ? { byteLength: rec.byteLength }
+      : {}),
+    createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+  };
+}
+
+export async function loadReferenceImageMetas(): Promise<ReferenceImageMeta[]> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return [];
+  }
+  const res = await chrome.storage.local.get(STORAGE_KEYS.REMIX_REF_IMAGES);
+  const raw = res[STORAGE_KEYS.REMIX_REF_IMAGES];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => sanitizeReferenceImageMeta(item))
+    .filter((item): item is ReferenceImageMeta => item !== null)
+    .slice(0, MAX_REMIX_REFERENCE_IMAGES);
+}
+
+export async function saveReferenceImageMetas(
+  metas: readonly ReferenceImageMeta[],
+): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const clean = metas
+    .map((item) => sanitizeReferenceImageMeta(item))
+    .filter((item): item is ReferenceImageMeta => item !== null)
+    .slice(0, MAX_REMIX_REFERENCE_IMAGES);
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.REMIX_REF_IMAGES]: clean,
   });
 }

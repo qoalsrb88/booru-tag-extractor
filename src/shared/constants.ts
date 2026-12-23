@@ -351,4 +351,5 @@ export const STORAGE_KEYS = {
   UPDATE_STATE: 'booruTagExtractor.updateState.v1',
   REMIX_PREFS: 'booruTagExtractor.remixPrefs.v1',
   REMIX_RECIPES: 'booruTagExtractor.remixRecipes.v1',
+  REMIX_REF_IMAGES: 'booruTagExtractor.remixRefImages.v1',
 } as const;

@@ -1,25 +1,37 @@
 /**
- * 사이드패널 '리믹스' 확장팩 탭 UI 컨트롤러 (Phase 1 MVP — 심플 ↔ 고급 2모드)
- * MV3 CSP 준수: 모든 DOM 렌더링은 createElement / textContent 기반.
+ * 사이드패널 '리믹스' 확장팩 탭 UI 컨트롤러 (Phase 2 — 멀티 레퍼런스 · 3안 비교 · 칩 개별 토글 · 커스텀 프리셋 · 상세 Diff)
+ * MV3 CSP 준수: 모든 DOM 렌더링은 createElement / textContent 기반 (innerHTML 금지).
  */
 import {
   BUILTIN_REMIX_RECIPES,
   MAX_REMIX_CARDS_PER_RUN,
+  MAX_REMIX_REFERENCE_IMAGES,
   QUICK_INSTRUCTION_SNIPPETS,
+  REFERENCE_IMAGE_ROLE_LABELS,
   REMIX_CARD_ROLE_LABELS,
   REMIX_CONFLICT_POLICY_LABELS,
   REMIX_CREATIVITY_METAS,
   REMIX_CREATIVITY_ORDER,
   REMIX_OUTPUT_PROFILE_LABELS,
   REMIX_SLOT_LOCK_LABELS,
+  REMIX_VARIANT_LABELS,
   REMIX_WEIGHT_LABELS,
   RemixEngine,
   buildFlatHistoryTree,
   commitHistoryNode,
   deleteHistorySubtree,
+  exportRecipesJson,
+  getVariantGroupNodes,
+  importRecipesJson,
+  makeTagDisableId,
+  resetOutputDisabledItems,
+  sanitizeRemixRecipe,
   toggleHistoryNodeStar,
+  toggleOutputItemDisabled,
   type HistoryNode,
   type MaterialCard,
+  type ReferenceImageMeta,
+  type ReferenceImageRole,
   type RemixCardRole,
   type RemixConflictPolicy,
   type RemixOutputFormatOptions,
@@ -44,10 +56,22 @@ import {
 import {
   DEFAULT_REMIX_PREFS,
   loadCustomRecipes,
+  loadReferenceImageMetas,
   loadRemixPrefs,
+  saveCustomRecipes,
+  saveReferenceImageMetas,
   saveRemixPrefs,
   type RemixPreferences,
 } from '../../remix/prefs-storage';
+import {
+  REFERENCE_IMAGE_ROLES,
+  assembleRunReferenceImages,
+  countSelectedCardImages,
+  countTotalReferenceImages,
+  prepareReferenceImageAsset,
+  readImageBlobAsDataUrl,
+  remainingReferenceImageSlots,
+} from '../../remix/reference-image';
 import { createTagOrgSlotClassifier } from '../../remix/tagorg-classifier';
 import { createVlmRemixTransport } from '../../remix/vlm-transport';
 import type { TagCategory, TagClassificationMap, TagItem } from '../../shared/types';
@@ -106,6 +130,11 @@ const OUTPUT_PROFILES: readonly RemixOutputProfile[] = [
   'natural-prose',
 ];
 
+const MAX_RECIPE_IMPORT_BYTES = 1024 * 1024;
+/** 데모 모드에서 실제 base64 PNG 에셋 경로를 검증하기 위한 경량 1x1 PNG */
+const DEMO_TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+
 function makeCardCode(index: number): string {
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   if (index < letters.length) return letters[index];
@@ -120,6 +149,7 @@ export class RemixPanelController {
   private prefs: RemixPreferences = structuredClone(DEFAULT_REMIX_PREFS);
   private customRecipes: RemixRecipe[] = [];
   private cards: MaterialCard[] = [];
+  private referenceImages: ReferenceImageMeta[] = [];
   private thumbUrlCache = new Map<string, string>();
   private selectionMap = new Map<string, CardSelectionState>();
   private history: HistoryNode[] = [];
@@ -132,15 +162,27 @@ export class RemixPanelController {
   private lastAppliedDefaultInstruction = '';
   private lastAppliedDefaultAvoid = '';
   private providerOverride: VlmProviderId | undefined = undefined;
+
   private manualFormOpen = false;
   private manualTitleDraft = '';
   private manualTextDraft = '';
+
+  private recipeFormOpen = false;
+  private recipeNameDraft = '';
+  private recipeDescDraft = '';
+
   /** 노드별 미저장 수동 편집 초안 보존 (노드 전환·응답 도착 시 편집 소실 방지) */
   private draftsByNodeId = new Map<string, string>();
   private resultTextDraft = '';
   private resultDirty = false;
+  private chipDrawerOpen = false;
   private simpleHistoryOpen = false;
   private starredOnly = false;
+  private expandedDiffNodeIds = new Set<string>();
+
+  private refAttachBusy = false;
+  private refDragOver = false;
+  private pasteListenerBound = false;
 
   private isRunning = false;
   private runSeq = 0;
@@ -174,12 +216,14 @@ export class RemixPanelController {
   async init(): Promise<void> {
     if (!this.host.isDemoMode) {
       try {
-        const [loadedPrefs, loadedRecipes, loadedCards, loadedHistory] = await Promise.all([
-          loadRemixPrefs().catch(() => structuredClone(DEFAULT_REMIX_PREFS)),
-          loadCustomRecipes().catch(() => [] as RemixRecipe[]),
-          this.store.loadCards().catch(() => [] as MaterialCard[]),
-          this.store.loadHistory().catch(() => [] as HistoryNode[]),
-        ]);
+        const [loadedPrefs, loadedRecipes, loadedCards, loadedHistory, loadedRefs] =
+          await Promise.all([
+            loadRemixPrefs().catch(() => structuredClone(DEFAULT_REMIX_PREFS)),
+            loadCustomRecipes().catch(() => [] as RemixRecipe[]),
+            this.store.loadCards().catch(() => [] as MaterialCard[]),
+            this.store.loadHistory().catch(() => [] as HistoryNode[]),
+            loadReferenceImageMetas().catch(() => [] as ReferenceImageMeta[]),
+          ]);
         this.prefs = loadedPrefs;
         this.customRecipes = loadedRecipes;
         this.cards = loadedCards;
@@ -196,6 +240,25 @@ export class RemixPanelController {
             }
           }
         }
+
+        // IndexedDB에 실제 에셋이 존재하는 레퍼런스 메타만 유효 복원 (유령 메타 자동 정리)
+        const validRefs: ReferenceImageMeta[] = [];
+        for (const meta of loadedRefs) {
+          try {
+            const asset = await this.store.getAsset(meta.id);
+            if (asset?.dataUrl) {
+              this.thumbUrlCache.set(meta.id, asset.dataUrl);
+              validRefs.push(meta);
+            }
+          } catch {
+            // 손상된 항목은 건너뜀
+          }
+        }
+        this.referenceImages = validRefs;
+        if (validRefs.length !== loadedRefs.length) {
+          void this.persistReferenceImages();
+        }
+
         if (this.history.length > 0) {
           this.selectHistoryNode(this.history[this.history.length - 1].id);
         }
@@ -206,6 +269,8 @@ export class RemixPanelController {
           this.avoid = activeRecipe.defaultAvoid;
           this.lastAppliedDefaultInstruction = activeRecipe.defaultInstruction;
           this.lastAppliedDefaultAvoid = activeRecipe.defaultAvoid;
+        } else {
+          this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
         }
       } catch {
         this.errorMessage = '리믹스 저장소를 불러오는 중 오류가 발생했습니다.';
@@ -227,22 +292,65 @@ export class RemixPanelController {
       );
     });
 
+    this.bindGlobalPasteListener();
     this.syncTabVisibility();
     this.updateTabBadge();
     this.render();
   }
 
-  /** 데모 미리보기(?demo=1&tab=remix)용 샘플 카드·분기 히스토리 시드 */
+  /** 리믹스 탭이 활성화된 상태에서 클립보드 이미지(Ctrl+V)를 바로 레퍼런스로 첨부한다. */
+  private bindGlobalPasteListener(): void {
+    if (this.pasteListenerBound || typeof document === 'undefined') return;
+    this.pasteListenerBound = true;
+    document.addEventListener('paste', (ev: ClipboardEvent) => {
+      if (!this.host.container.classList.contains('is-active')) return;
+      const items = ev.clipboardData?.items;
+      if (!items || items.length === 0) return;
+
+      const imageFiles: File[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) imageFiles.push(file);
+        }
+      }
+      if (imageFiles.length === 0) return;
+
+      ev.preventDefault();
+      void this.handleAttachReferenceFiles(imageFiles);
+    });
+  }
+
+  /** 데모 미리보기(?demo=1&tab=remix)용 샘플 카드·레퍼런스 이미지·3안 비교·분기 Diff 시드 */
   async seedDemoData(opts?: { mode?: RemixUiMode }): Promise<void> {
     if (opts?.mode === 'advanced' || opts?.mode === 'simple') {
       this.prefs.uiMode = opts.mode;
     }
     this.prefs.showRemixTab = true;
+    this.prefs.generateThreeVariants = opts?.mode === 'advanced';
     await this.store.clearAll();
     this.cards = [];
+    this.referenceImages = [];
     this.history = [];
     this.selectionMap.clear();
     this.thumbUrlCache.clear();
+    this.expandedDiffNodeIds.clear();
+    this.customRecipes = [
+      {
+        id: 'demo-user-wuxia',
+        name: '무협 시네마틱 (내 프리셋)',
+        description: '외형 잠금 + 월광 비단 질감 3안 비교',
+        builtin: false,
+        creativity: 'balanced',
+        outputProfile: 'novelai-v5-hybrid',
+        conflictPolicy: 'harmonize',
+        lockedSlots: ['appearance'],
+        generateThreeVariants: true,
+        defaultInstruction: '체형과 헤어 실루엣은 유지하고 퓨전 무협 판타지 스타일로 변환',
+        defaultAvoid: 'modern weapons, neon sign',
+      },
+    ];
 
     const makeSvgThumb = (c1: string, c2: string, label: string) =>
       'data:image/svg+xml;charset=utf-8,' +
@@ -250,7 +358,7 @@ export class RemixPanelController {
         `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
           <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs>
           <rect width="96" height="96" rx="12" fill="url(#g)"/>
-          <text x="48" y="56" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="26" font-weight="800">${label}</text>
+          <text x="48" y="56" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="24" font-weight="800">${label}</text>
         </svg>`,
       );
 
@@ -269,6 +377,18 @@ export class RemixPanelController {
       sourceMeta: 'Danbooru #7654321',
       imageDataUrl: makeSvgThumb('#1e3a8a', '#0f766e', 'A'),
     });
+    // 데모에서 카드 A에 원본 참조 이미지 에셋이 연결되어 있음을 재현
+    const demoCardARefAsset: StoredRemixAsset = {
+      id: 'demo-card-a-src',
+      mimeType: 'image/png',
+      dataUrl: DEMO_TINY_PNG_DATA_URL,
+      byteLength: 68,
+      createdAt: Date.now(),
+    };
+    await this.store.saveAsset(demoCardARefAsset);
+    cardA.sourceImageAssetId = demoCardARefAsset.id;
+    await this.store.saveCard(cardA);
+
     const cardB = await this.addCardFromSnapshot({
       tags: ['hanfu', 'wide_sleeves', 'gold_embroidery', 'silk_sash', 'hair_ornament', 'jade_pendant'],
       v5Details: [
@@ -285,11 +405,35 @@ export class RemixPanelController {
       imageDataUrl: makeSvgThumb('#7c2d12', '#9333ea', 'B'),
     });
 
+    // 데모용 별도 레퍼런스 이미지 1장 시드
+    const demoRefId = 'demo-ref-moonlight';
+    const demoRefThumb = makeSvgThumb('#0f172a', '#0284c7', 'REF');
+    await this.store.saveAsset({
+      id: demoRefId,
+      mimeType: 'image/png',
+      dataUrl: DEMO_TINY_PNG_DATA_URL,
+      byteLength: 68,
+      createdAt: Date.now(),
+    });
+    this.thumbUrlCache.set(demoRefId, demoRefThumb);
+    this.referenceImages = [
+      {
+        id: demoRefId,
+        role: 'style-color',
+        label: '월광 수묵 색감.jpg',
+        mimeType: 'image/jpeg',
+        width: 768,
+        height: 512,
+        byteLength: 42_100,
+        createdAt: Date.now(),
+      },
+    ];
+
     this.selectionMap.set(cardA.id, {
       selected: true,
       role: 'appearance',
       weight: 'high',
-      includeImage: false,
+      includeImage: true,
     });
     this.selectionMap.set(cardB.id, {
       selected: true,
@@ -298,28 +442,69 @@ export class RemixPanelController {
       includeImage: false,
     });
     this.instruction = '체형과 헤어 실루엣은 유지하고 퓨전 무협 판타지 스타일로 변환';
+    this.avoid = 'modern weapons, neon sign';
     this.prefs.lockedSlots = ['appearance'];
+    this.prefs.activeRecipeId = 'demo-user-wuxia';
+    this.chipDrawerOpen = opts?.mode === 'advanced';
 
     const snap = {
       cards: [
-        { cardId: cardA.id, title: cardA.title, role: 'appearance' as const, weight: 'high' as const, includeImage: false },
+        { cardId: cardA.id, title: cardA.title, role: 'appearance' as const, weight: 'high' as const, includeImage: true },
         { cardId: cardB.id, title: cardB.title, role: 'outfit' as const, weight: 'normal' as const, includeImage: false },
       ],
-      referenceImageCount: 0,
+      referenceImageCount: 2,
       creativity: 'balanced' as const,
       outputProfile: 'novelai-v5-hybrid' as const,
       conflictPolicy: 'harmonize' as const,
       lockedSlots: ['appearance' as const],
       instruction: this.instruction,
-      avoid: '',
+      avoid: this.avoid,
       provider: 'gemini',
       model: 'gemini-2.5-flash',
-      elapsedMs: 1180,
+      elapsedMs: 1240,
     };
 
-    const r1 = commitHistoryNode([], {
+    const vgId = 'vg-demo-3way';
+    const vCons = commitHistoryNode([], {
       parentId: null,
       source: 'llm',
+      variantGroupId: vgId,
+      variantLabel: 'conservative',
+      inputsSnapshot: snap,
+      output: {
+        tags: [
+          '1girl',
+          'solo',
+          'silver hair',
+          'long hair',
+          'blue eyes',
+          'hanfu',
+          'wide sleeves',
+          'silver pauldrons',
+        ],
+        naturalDetails: [
+          {
+            id: 'demo-cons-1',
+            category: 'outfit',
+            text: 'clean white hanfu layered beneath light brushed steel shoulder plates',
+            ko: '가벼운 브러시드 스틸 어깨갑주 아래 받쳐 입은 흰빛 한푸',
+          },
+        ],
+        disabledItemIds: [],
+        composedText:
+          '1girl, solo, silver hair, long hair, blue eyes, hanfu, wide sleeves, silver pauldrons,\nclean white hanfu layered beneath light brushed steel shoulder plates',
+        koSummary: '원본 기사의 갑주 느낌을 보존하면서 한푸 소매를 정합하게 결합한 보수안입니다.',
+        rationale: '원재료 충실 보존 + 최소 변경 융합',
+      },
+      starred: false,
+      createdAt: Date.now() - 122_000,
+    });
+
+    const vBal = commitHistoryNode(vCons.nodes, {
+      parentId: null,
+      source: 'llm',
+      variantGroupId: vgId,
+      variantLabel: 'balanced',
       inputsSnapshot: snap,
       output: {
         tags: [
@@ -347,19 +532,53 @@ export class RemixPanelController {
             ko: '흩날리는 은발 잔머리와 비단 허리띠를 스치는 서늘한 달빛 림 라이트',
           },
         ],
-        disabledItemIds: [],
+        disabledItemIds: [makeTagDisableId('jade pendant')],
         composedText:
-          '1girl, solo, silver hair, long hair, blue eyes, fusion wuxia robe, wide sleeves, gold embroidery, jade pendant,\nlayered ivory and deep crimson silk martial robe trimmed with brushed silver clasps, cool moonlight rim lighting grazing her loose silver strands and flowing silk sash',
+          '1girl, solo, silver hair, long hair, blue eyes, fusion wuxia robe, wide sleeves, gold embroidery,\nlayered ivory and deep crimson silk martial robe trimmed with brushed silver clasps, cool moonlight rim lighting grazing her loose silver strands and flowing silk sash',
         koSummary:
-          '은발·푸른 눈 외형은 유지하고 서양 갑주 모티프를 실버 잠금쇠와 비단 금사 자수 무협 의상으로 융합한 결과입니다.',
-        rationale: 'A 외형 잠금 + B 의상 이식 + 금속 디테일 브리지',
+          '은발·푸른 눈 외형은 유지하고 서양 갑주 모티프를 실버 잠금쇠와 비단 금사 자수 무협 의상으로 융합한 균형안입니다.',
+        rationale: 'A 외형 잠금 + B 의상 이식 + 월광 색감 브리지',
       },
       starred: true,
+      createdAt: Date.now() - 121_000,
+    });
+
+    const vBold = commitHistoryNode(vBal.nodes, {
+      parentId: null,
+      source: 'llm',
+      variantGroupId: vgId,
+      variantLabel: 'bold',
+      inputsSnapshot: snap,
+      output: {
+        tags: [
+          '1girl',
+          'solo',
+          'silver hair',
+          'blue eyes',
+          'translucent celestial ribbon',
+          'asymmetrical armored silk coat',
+          'floating ink mist',
+        ],
+        naturalDetails: [
+          {
+            id: 'demo-bold-1',
+            category: 'style',
+            text: 'sculptural origami-folded metallic silver collar dissolving into smoky ink-wash silk trails',
+            ko: '수묵빛 비단 자락으로 흩어지는 조형적 메탈릭 실버 옷깃',
+          },
+        ],
+        disabledItemIds: [],
+        composedText:
+          '1girl, solo, silver hair, blue eyes, translucent celestial ribbon, asymmetrical armored silk coat, floating ink mist,\nsculptural origami-folded metallic silver collar dissolving into smoky ink-wash silk trails',
+        koSummary: '갑주와 비단의 물성 대비를 비대칭 조형 코트와 수묵빛 실루엣으로 확장한 파격안입니다.',
+        rationale: '금속·수묵 물성 대비 극대화',
+      },
+      starred: false,
       createdAt: Date.now() - 120_000,
     });
 
-    const c1 = commitHistoryNode(r1.nodes, {
-      parentId: r1.created.id,
+    const c1 = commitHistoryNode(vBold.nodes, {
+      parentId: vBal.created.id,
       branchLabel: '야간 월광 분기',
       source: 'llm',
       inputsSnapshot: { ...snap, creativity: 'creative' },
@@ -393,39 +612,14 @@ export class RemixPanelController {
       createdAt: Date.now() - 60_000,
     });
 
-    const c2 = commitHistoryNode(c1.nodes, {
-      parentId: r1.created.id,
-      branchLabel: '수동 편집',
-      source: 'manual-edit',
-      inputsSnapshot: snap,
-      output: {
-        tags: [
-          '1girl',
-          'solo',
-          'silver hair',
-          'long hair',
-          'blue eyes',
-          'fusion wuxia robe',
-          'gold embroidery',
-          'bamboo forest',
-        ],
-        naturalDetails: [],
-        disabledItemIds: [],
-        composedText:
-          '1girl, solo, silver hair, long hair, blue eyes, fusion wuxia robe, gold embroidery, bamboo forest',
-        manualOverride: true,
-        koSummary: '대나무 숲 배경을 직접 추가한 수동 편집본입니다.',
-        rationale: '사용자 수동 편집',
-      },
-      starred: false,
-      createdAt: Date.now() - 20_000,
-    });
-
-    this.history = c2.nodes;
+    this.history = c1.nodes;
     for (const node of this.history) {
       await this.store.saveHistoryNode(node);
     }
-    this.selectHistoryNode(r1.created.id);
+    if (opts?.mode === 'advanced') {
+      this.expandedDiffNodeIds.add(c1.created.id);
+    }
+    this.selectHistoryNode(vBal.created.id);
     this.syncTabVisibility();
     this.updateTabBadge();
     this.render();
@@ -494,6 +688,10 @@ export class RemixPanelController {
     return [...BUILTIN_REMIX_RECIPES, ...this.customRecipes];
   }
 
+  private getActiveRecipe(): RemixRecipe | undefined {
+    return this.getAllRecipes().find((r) => r.id === this.prefs.activeRecipeId);
+  }
+
   private applyRecipe(recipeId: string): void {
     const recipe = this.getAllRecipes().find((r) => r.id === recipeId);
     if (!recipe) return;
@@ -521,7 +719,6 @@ export class RemixPanelController {
   }
 
   private selectHistoryNode(nodeId: string | null): void {
-    // 현재 노드에 미저장 수동 편집 초안이 있으면 노드별로 안전 보존한다.
     if (this.activeNodeId && this.resultDirty) {
       this.draftsByNodeId.set(this.activeNodeId, this.resultTextDraft);
     }
@@ -558,10 +755,14 @@ export class RemixPanelController {
         displayCode: makeCardCode(idx),
         role: sel.role,
         weight: sel.weight,
-        includeImage: sel.includeImage,
+        includeImage: Boolean(sel.includeImage && card.sourceImageAssetId),
       });
     });
     return result;
+  }
+
+  private getTotalRefImageCount(): number {
+    return countTotalReferenceImages(this.cards, this.selectionMap, this.referenceImages);
   }
 
   private getEffectiveProviderId(): VlmProviderId {
@@ -594,6 +795,304 @@ export class RemixPanelController {
     await saveRemixPrefs(this.prefs);
   }
 
+  private async persistCustomRecipes(): Promise<void> {
+    if (this.host.isDemoMode) return;
+    await saveCustomRecipes(this.customRecipes);
+  }
+
+  private async persistReferenceImages(): Promise<void> {
+    if (this.host.isDemoMode) return;
+    await saveReferenceImageMetas(this.referenceImages);
+  }
+
+  private async handleAttachReferenceFiles(files: readonly Blob[]): Promise<void> {
+    if (files.length === 0) return;
+    if (this.refAttachBusy) {
+      this.host.onShowToast('이미지를 처리하는 중입니다. 잠시 후 다시 시도해 주세요.');
+      return;
+    }
+
+    const totalNow = this.getTotalRefImageCount();
+    const slotsLeft = remainingReferenceImageSlots(totalNow);
+    if (slotsLeft <= 0) {
+      this.host.onShowToast(
+        `레퍼런스 이미지는 카드 이미지 참조를 포함해 최대 ${MAX_REMIX_REFERENCE_IMAGES}장까지 첨부할 수 있습니다.`,
+      );
+      return;
+    }
+
+    const toProcess = files.slice(0, slotsLeft);
+    const skippedByLimit = files.length - toProcess.length;
+
+    this.refAttachBusy = true;
+    this.errorMessage = null;
+    this.render();
+
+    let addedCount = 0;
+    let failedCount = 0;
+    let lastFailReason = '';
+    const newlyAddedAssets: StoredRemixAsset[] = [];
+    const newlyAddedMetas: ReferenceImageMeta[] = [];
+
+    try {
+      for (const file of toProcess) {
+        try {
+          const dataUrl = await readImageBlobAsDataUrl(file);
+          const fileName = 'name' in file && typeof (file as File).name === 'string'
+            ? (file as File).name
+            : undefined;
+          const { meta, asset } = await prepareReferenceImageAsset(dataUrl, {
+            role: 'free',
+            label: fileName,
+          });
+          await this.store.saveAsset(asset);
+          newlyAddedAssets.push(asset);
+          newlyAddedMetas.push(meta);
+          this.thumbUrlCache.set(meta.id, asset.dataUrl);
+          addedCount += 1;
+        } catch (err) {
+          failedCount += 1;
+          lastFailReason = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (newlyAddedMetas.length > 0) {
+        const nextRefs = [...this.referenceImages, ...newlyAddedMetas];
+        try {
+          if (!this.host.isDemoMode) {
+            await saveReferenceImageMetas(nextRefs);
+          }
+          this.referenceImages = nextRefs;
+        } catch (err) {
+          // 메타 저장 실패 시 방금 저장한 IndexedDB 에셋 롤백(고아 에셋 방지)
+          for (const asset of newlyAddedAssets) {
+            await this.store.deleteAsset(asset.id).catch(() => {});
+            this.thumbUrlCache.delete(asset.id);
+          }
+          this.errorMessage =
+            err instanceof Error ? err.message : '레퍼런스 이미지 메타 저장에 실패했습니다.';
+          return;
+        }
+      }
+
+      if (addedCount > 0) {
+        const extraNotes: string[] = [];
+        if (skippedByLimit > 0) extraNotes.push(`최대 6장 제한으로 ${skippedByLimit}장 제외`);
+        if (failedCount > 0) extraNotes.push(`${failedCount}장 디코딩 실패`);
+        this.host.onShowToast(
+          extraNotes.length > 0
+            ? `레퍼런스 이미지 ${addedCount}장 첨부 (${extraNotes.join(' · ')})`
+            : `레퍼런스 이미지 ${addedCount}장을 첨부했습니다 (768px 자동 압축).`,
+        );
+      } else if (failedCount > 0) {
+        this.errorMessage = lastFailReason || '첨부한 이미지를 디코딩하지 못했습니다.';
+      }
+    } finally {
+      this.refAttachBusy = false;
+      this.render();
+    }
+  }
+
+  private async handleDeleteReferenceImage(refId: string): Promise<void> {
+    this.referenceImages = this.referenceImages.filter((r) => r.id !== refId);
+    this.thumbUrlCache.delete(refId);
+    await this.store.deleteAsset(refId).catch(() => {});
+    await this.persistReferenceImages().catch(() => {});
+    this.render();
+  }
+
+  private handleChangeReferenceRole(refId: string, role: ReferenceImageRole): void {
+    this.referenceImages = this.referenceImages.map((r) =>
+      r.id === refId ? { ...r, role } : r,
+    );
+    void this.persistReferenceImages();
+  }
+
+  private handleToggleCardIncludeImage(cardId: string): void {
+    const card = this.cards.find((c) => c.id === cardId);
+    if (!card?.sourceImageAssetId) {
+      this.host.onShowToast('원본 이미지가 없는 텍스트 전용 카드입니다.');
+      return;
+    }
+    const sel = this.ensureSelectionEntry(cardId, true);
+    if (!sel.includeImage) {
+      if (this.getTotalRefImageCount() >= MAX_REMIX_REFERENCE_IMAGES) {
+        this.host.onShowToast(
+          `이미지 참조와 첨부 레퍼런스는 합쳐서 최대 ${MAX_REMIX_REFERENCE_IMAGES}장까지 전송할 수 있습니다.`,
+        );
+        return;
+      }
+      sel.includeImage = true;
+    } else {
+      sel.includeImage = false;
+    }
+    this.render();
+  }
+
+  private async handleSaveCustomRecipe(overwriteCurrent: boolean): Promise<void> {
+    const name = this.recipeNameDraft.trim();
+    if (!name) {
+      this.host.onShowToast('레시피 이름을 입력해 주세요.');
+      return;
+    }
+
+    const active = this.getActiveRecipe();
+    const now = Date.now();
+    const canOverwrite = Boolean(overwriteCurrent && active && !active.builtin);
+
+    const draft = sanitizeRemixRecipe(
+      {
+        id: canOverwrite && active ? active.id : undefined,
+        name,
+        description: this.recipeDescDraft.trim(),
+        builtin: false,
+        creativity: this.prefs.creativity,
+        outputProfile: this.prefs.outputProfile,
+        conflictPolicy: this.prefs.conflictPolicy,
+        lockedSlots: [...this.prefs.lockedSlots],
+        generateThreeVariants: this.prefs.generateThreeVariants,
+        defaultInstruction: this.instruction.trim(),
+        defaultAvoid: this.avoid.trim(),
+        createdAt: canOverwrite && active?.createdAt ? active.createdAt : now,
+        updatedAt: now,
+      },
+      canOverwrite && active ? active.id : undefined,
+    );
+    if (!draft) {
+      this.host.onShowToast('레시피 설정을 저장하지 못했습니다.');
+      return;
+    }
+
+    if (canOverwrite && active) {
+      this.customRecipes = this.customRecipes.map((r) => (r.id === active.id ? draft : r));
+    } else {
+      this.customRecipes = [...this.customRecipes, draft];
+    }
+
+    this.prefs.activeRecipeId = draft.id;
+    this.lastAppliedDefaultInstruction = draft.defaultInstruction;
+    this.lastAppliedDefaultAvoid = draft.defaultAvoid;
+    this.recipeFormOpen = false;
+    this.recipeNameDraft = '';
+    this.recipeDescDraft = '';
+
+    try {
+      await this.persistCustomRecipes();
+      await this.persistPrefs();
+      this.host.onShowToast(
+        canOverwrite
+          ? `커스텀 레시피 "${draft.name}"을 수정했습니다.`
+          : `커스텀 레시피 "${draft.name}"을 저장했습니다.`,
+      );
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : String(err);
+    }
+    this.render();
+  }
+
+  private async handleDeleteActiveCustomRecipe(): Promise<void> {
+    const active = this.getActiveRecipe();
+    if (!active || active.builtin) {
+      this.host.onShowToast('내장 프리셋은 삭제할 수 없습니다.');
+      return;
+    }
+    const deletedName = active.name;
+    this.customRecipes = this.customRecipes.filter((r) => r.id !== active.id);
+    this.prefs.activeRecipeId = BUILTIN_REMIX_RECIPES[1].id;
+    this.recipeFormOpen = false;
+    await this.persistCustomRecipes();
+    await this.persistPrefs();
+    this.host.onShowToast(`커스텀 레시피 "${deletedName}"을 삭제했습니다.`);
+    this.render();
+  }
+
+  private handleExportCustomRecipes(): void {
+    if (this.customRecipes.length === 0) {
+      this.host.onShowToast('내보낼 커스텀 레시피가 없습니다. 먼저 "+ 저장"으로 레시피를 만들어 주세요.');
+      return;
+    }
+    const json = exportRecipesJson(this.customRecipes);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    a.href = url;
+    a.download = `remix-recipes-${dateStamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.host.onShowToast(`커스텀 레시피 ${this.customRecipes.length}건을 JSON으로 내보냈습니다.`);
+  }
+
+  private async handleImportCustomRecipes(file: File): Promise<void> {
+    if (file.size > MAX_RECIPE_IMPORT_BYTES) {
+      this.errorMessage = '레시피 JSON 파일이 너무 큽니다 (최대 1MB).';
+      this.render();
+      return;
+    }
+    try {
+      const text = await file.text();
+      const existingIds = new Set(this.customRecipes.map((r) => r.id));
+      const imported = importRecipesJson(text, existingIds);
+      this.customRecipes = [...this.customRecipes, ...imported];
+      await this.persistCustomRecipes();
+      this.errorMessage = null;
+      this.applyRecipe(imported[0].id);
+      this.host.onShowToast(`커스텀 레시피 ${imported.length}건을 가져왔습니다.`);
+    } catch (err) {
+      this.errorMessage = err instanceof Error ? err.message : String(err);
+      this.render();
+    }
+  }
+
+  private async handleToggleOutputChip(nodeId: string, itemId: string): Promise<void> {
+    if (this.resultDirty) {
+      this.host.onShowToast('수동 편집 중인 내용이 있습니다. 먼저 "수정 커밋"을 누르거나 편집을 되돌려 주세요.');
+      return;
+    }
+    const node = this.history.find((n) => n.id === nodeId);
+    if (!node) return;
+    const nextOutput = toggleOutputItemDisabled(
+      node.output,
+      itemId,
+      node.inputsSnapshot.outputProfile,
+      this.host.getFormatOptions(),
+    );
+    const updatedNode: HistoryNode = { ...node, output: nextOutput };
+    this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
+    await this.store.saveHistoryNode(updatedNode);
+    if (this.activeNodeId === nodeId) {
+      this.draftsByNodeId.delete(nodeId);
+      this.resultTextDraft = updatedNode.output.composedText;
+      this.resultDirty = false;
+    }
+    this.render();
+  }
+
+  private async handleResetOutputChips(nodeId: string): Promise<void> {
+    if (this.resultDirty) {
+      this.host.onShowToast('수동 편집 중인 내용이 있습니다. 먼저 "수정 커밋"을 누르거나 편집을 되돌려 주세요.');
+      return;
+    }
+    const node = this.history.find((n) => n.id === nodeId);
+    if (!node || node.output.disabledItemIds.length === 0) return;
+    const nextOutput = resetOutputDisabledItems(
+      node.output,
+      node.inputsSnapshot.outputProfile,
+      this.host.getFormatOptions(),
+    );
+    const updatedNode: HistoryNode = { ...node, output: nextOutput };
+    this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
+    await this.store.saveHistoryNode(updatedNode);
+    if (this.activeNodeId === nodeId) {
+      this.draftsByNodeId.delete(nodeId);
+      this.resultTextDraft = updatedNode.output.composedText;
+      this.resultDirty = false;
+    }
+    this.render();
+  }
+
   private async handleRunRemix(): Promise<void> {
     if (this.isRunning) {
       this.runAbort?.abort();
@@ -609,10 +1108,12 @@ export class RemixPanelController {
     const selectedInputs = this.getSelectedCardInputs();
     if (
       selectedInputs.length === 0 &&
+      this.referenceImages.length === 0 &&
       !this.instruction.trim() &&
       !this.forkParentNodeId
     ) {
-      this.errorMessage = '리믹스할 재료 카드를 1개 이상 선택하거나 지시문을 입력해 주세요.';
+      this.errorMessage =
+        '리믹스할 재료 카드를 1개 이상 선택하거나 레퍼런스 이미지·지시문을 입력해 주세요.';
       this.render();
       return;
     }
@@ -627,17 +1128,32 @@ export class RemixPanelController {
     this.render();
 
     try {
+      const assembled = await assembleRunReferenceImages({
+        selectedCards: selectedInputs,
+        cards: this.cards,
+        attachedRefs: this.referenceImages,
+        store: this.store,
+      });
+
+      if (seq !== this.runSeq || controller.signal.aborted) return;
+
+      if (assembled.missingCount > 0) {
+        this.host.onShowToast(
+          `원본 에셋을 찾지 못한 이미지 ${assembled.missingCount}장을 제외하고 리믹스를 진행합니다.`,
+        );
+      }
+
       const output = await this.engine.runRemix(
         {
           selectedCards: selectedInputs,
-          referenceImages: [],
+          referenceImages: assembled.images,
           creativity: this.prefs.creativity,
           outputProfile: this.prefs.outputProfile,
           conflictPolicy: this.prefs.conflictPolicy,
           lockedSlots: this.prefs.lockedSlots,
           instruction: this.instruction,
           avoid: this.avoid,
-          generateThreeVariants: false,
+          generateThreeVariants: this.prefs.generateThreeVariants,
           includeKorean: this.prefs.includeKorean,
           parentNodeId: requestedForkParentId,
           recipeId: this.prefs.activeRecipeId,
@@ -651,7 +1167,6 @@ export class RemixPanelController {
       if (seq !== this.runSeq) return;
       const hadUnsavedEdit = Boolean(this.activeNodeId && this.resultDirty);
       this.history = [...this.history, ...output.createdNodes];
-      // 응답 대기 중 사용자가 새 분기 기준점을 지정했다면 유지하고, 그대로일 때만 초기화한다.
       if (this.forkParentNodeId === requestedForkParentId) {
         this.forkParentNodeId = null;
       }
@@ -659,9 +1174,11 @@ export class RemixPanelController {
       this.host.onShowToast(
         hadUnsavedEdit
           ? '새 리믹스를 생성했습니다 (기존 편집 초안은 이전 노드에 임시 보존됨).'
-          : output.fallbackParsed
-            ? '리믹스 완료 (일반 텍스트 응답에서 안전 복구됨)'
-            : '프롬프트 리믹스가 완료되었습니다.',
+          : output.createdNodes.length > 1
+            ? `${output.createdNodes.length}안 비교 리믹스가 완료되었습니다.`
+            : output.fallbackParsed
+              ? '리믹스 완료 (일반 텍스트 응답에서 안전 복구됨)'
+              : '프롬프트 리믹스가 완료되었습니다.',
       );
     } catch (err) {
       if (seq !== this.runSeq) return;
@@ -766,7 +1283,6 @@ export class RemixPanelController {
 
   private async handleDeleteHistoryNode(nodeId: string): Promise<void> {
     const res = deleteHistorySubtree(this.history, nodeId);
-    // 진행 중인 분기 생성의 부모(조상)가 삭제되면 고아 저장을 막기 위해 해당 요청을 즉시 무효화한다.
     if (
       this.isRunning &&
       this.activeRunForkParentId &&
@@ -782,6 +1298,7 @@ export class RemixPanelController {
     await this.store.deleteHistoryNodes(res.deletedIds);
     for (const deletedId of res.deletedIds) {
       this.draftsByNodeId.delete(deletedId);
+      this.expandedDiffNodeIds.delete(deletedId);
     }
     this.history = res.nodes;
     if (this.activeNodeId && res.deletedIds.includes(this.activeNodeId)) {
@@ -809,10 +1326,10 @@ export class RemixPanelController {
     const isAdv = this.prefs.uiMode === 'advanced';
     root.replaceChildren();
 
-    // 1. 상단 바: 레시피 프리셋 + 심플/고급 모드 토글
-    root.appendChild(this.renderToolbar());
+    // 1. 상단 바: 레시피 프리셋 + 심플/고급 모드 토글 (+ 고급 모드 커스텀 레시피 관리 바)
+    root.appendChild(this.renderToolbar(isAdv));
 
-    // IndexedDB 연결 실패 시 임시 메모리 모드 경고 (데이터 유실 오인 방지)
+    // IndexedDB 연결 실패 시 임시 메모리 모드 경고
     if (!this.host.isDemoMode && this.store.isUsingMemoryFallback()) {
       const dbAlert = document.createElement('div');
       dbAlert.className = 'remix-vlm-alert';
@@ -839,17 +1356,20 @@ export class RemixPanelController {
     // 2. 재료 카드 보관함
     root.appendChild(this.renderMaterialCardsSection(isAdv));
 
-    // 3. 리믹스 설정 & 지시문 & 실행
+    // 3. 리믹스 설정 · 레퍼런스 이미지 · 지시문 · 실행
     root.appendChild(this.renderRemixControlsSection(isAdv));
 
-    // 4. 결과 카드 (활성 히스토리 노드)
-    root.appendChild(this.renderResultSection());
+    // 4. 결과 카드 (3안 비교 탭 · 편집 박스 · 칩 개별 토글 드로어)
+    root.appendChild(this.renderResultSection(isAdv));
 
-    // 5. 히스토리 & 분기 트리
+    // 5. 히스토리 & 분기 트리 (+ 고급 상세 Diff)
     root.appendChild(this.renderHistorySection(isAdv));
   }
 
-  private renderToolbar(): HTMLElement {
+  private renderToolbar(isAdv: boolean): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'remix-toolbar-stack';
+
     const bar = document.createElement('div');
     bar.className = 'remix-toolbar';
 
@@ -858,13 +1378,31 @@ export class RemixPanelController {
 
     const recipeSelect = document.createElement('select');
     recipeSelect.setAttribute('aria-label', '리믹스 레시피 프리셋');
-    for (const recipe of this.getAllRecipes()) {
+
+    const builtinGroup = document.createElement('optgroup');
+    builtinGroup.label = '내장 레시피';
+    for (const recipe of BUILTIN_REMIX_RECIPES) {
       const opt = document.createElement('option');
       opt.value = recipe.id;
       opt.textContent = `프리셋: ${recipe.name}`;
       if (recipe.id === this.prefs.activeRecipeId) opt.selected = true;
-      recipeSelect.appendChild(opt);
+      builtinGroup.appendChild(opt);
     }
+    recipeSelect.appendChild(builtinGroup);
+
+    if (this.customRecipes.length > 0) {
+      const customGroup = document.createElement('optgroup');
+      customGroup.label = '내 커스텀 레시피';
+      for (const recipe of this.customRecipes) {
+        const opt = document.createElement('option');
+        opt.value = recipe.id;
+        opt.textContent = `★ ${recipe.name}`;
+        if (recipe.id === this.prefs.activeRecipeId) opt.selected = true;
+        customGroup.appendChild(opt);
+      }
+      recipeSelect.appendChild(customGroup);
+    }
+
     recipeSelect.addEventListener('change', () => {
       this.applyRecipe(recipeSelect.value);
     });
@@ -890,7 +1428,122 @@ export class RemixPanelController {
     }
 
     bar.append(recipeWrap, modeToggle);
-    return bar;
+    wrap.appendChild(bar);
+
+    // 고급 모드 전용 커스텀 레시피 관리 바 (저장·수정·삭제·JSON Export/Import)
+    if (isAdv) {
+      const activeRecipe = this.getActiveRecipe();
+      const isCustomActive = Boolean(activeRecipe && !activeRecipe.builtin);
+
+      const recipeBar = document.createElement('div');
+      recipeBar.className = 'remix-recipe-bar';
+
+      const leftGroup = document.createElement('div');
+      leftGroup.className = 'remix-row-actions';
+
+      const saveToggleBtn = document.createElement('button');
+      saveToggleBtn.type = 'button';
+      saveToggleBtn.className = 'remix-tiny-btn';
+      saveToggleBtn.textContent = this.recipeFormOpen ? '저장 닫기' : '+ 현재 설정 저장';
+      saveToggleBtn.addEventListener('click', () => {
+        this.recipeFormOpen = !this.recipeFormOpen;
+        if (this.recipeFormOpen && isCustomActive && activeRecipe) {
+          this.recipeNameDraft = activeRecipe.name;
+          this.recipeDescDraft = activeRecipe.description;
+        } else if (this.recipeFormOpen) {
+          this.recipeNameDraft = '';
+          this.recipeDescDraft = '';
+        }
+        this.render();
+      });
+      leftGroup.appendChild(saveToggleBtn);
+
+      if (isCustomActive) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'remix-tiny-btn remix-tiny-danger';
+        delBtn.textContent = '삭제';
+        delBtn.title = '현재 선택된 커스텀 레시피 삭제';
+        delBtn.addEventListener('click', () => void this.handleDeleteActiveCustomRecipe());
+        leftGroup.appendChild(delBtn);
+      }
+
+      const rightGroup = document.createElement('div');
+      rightGroup.className = 'remix-row-actions';
+
+      const exportBtn = document.createElement('button');
+      exportBtn.type = 'button';
+      exportBtn.className = 'remix-tiny-btn';
+      exportBtn.textContent = 'JSON 내보내기';
+      exportBtn.disabled = this.customRecipes.length === 0;
+      exportBtn.addEventListener('click', () => this.handleExportCustomRecipes());
+
+      const importInput = document.createElement('input');
+      importInput.type = 'file';
+      importInput.accept = '.json,application/json';
+      importInput.className = 'is-hidden';
+      importInput.setAttribute('aria-label', '커스텀 레시피 JSON 가져오기');
+      importInput.addEventListener('change', () => {
+        const file = importInput.files?.[0];
+        importInput.value = '';
+        if (file) void this.handleImportCustomRecipes(file);
+      });
+
+      const importBtn = document.createElement('button');
+      importBtn.type = 'button';
+      importBtn.className = 'remix-tiny-btn';
+      importBtn.textContent = '가져오기';
+      importBtn.addEventListener('click', () => importInput.click());
+
+      rightGroup.append(exportBtn, importBtn, importInput);
+      recipeBar.append(leftGroup, rightGroup);
+      wrap.appendChild(recipeBar);
+
+      if (this.recipeFormOpen) {
+        const form = document.createElement('div');
+        form.className = 'remix-manual-form';
+
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.placeholder = '커스텀 레시피 이름 (예: 수묵 무협 3안)';
+        nameInput.value = this.recipeNameDraft;
+        nameInput.addEventListener('input', () => {
+          this.recipeNameDraft = nameInput.value;
+        });
+
+        const descInput = document.createElement('input');
+        descInput.type = 'text';
+        descInput.placeholder = '설명 (선택)';
+        descInput.value = this.recipeDescDraft;
+        descInput.addEventListener('input', () => {
+          this.recipeDescDraft = descInput.value;
+        });
+
+        const btnRow = document.createElement('div');
+        btnRow.className = 'remix-recipe-form-btns';
+
+        if (isCustomActive) {
+          const updateBtn = document.createElement('button');
+          updateBtn.type = 'button';
+          updateBtn.className = 'btn btn-ghost btn-sm';
+          updateBtn.textContent = '현재 레시피 덮어쓰기';
+          updateBtn.addEventListener('click', () => void this.handleSaveCustomRecipe(true));
+          btnRow.appendChild(updateBtn);
+        }
+
+        const createBtn = document.createElement('button');
+        createBtn.type = 'button';
+        createBtn.className = 'btn btn-primary btn-sm';
+        createBtn.textContent = '새 레시피로 저장';
+        createBtn.addEventListener('click', () => void this.handleSaveCustomRecipe(false));
+        btnRow.appendChild(createBtn);
+
+        form.append(nameInput, descInput, btnRow);
+        wrap.appendChild(form);
+      }
+    }
+
+    return wrap;
   }
 
   private renderMaterialCardsSection(isAdv: boolean): HTMLElement {
@@ -1026,6 +1679,17 @@ export class RemixPanelController {
             );
             return;
           }
+          if (
+            checkbox.checked &&
+            sel.includeImage &&
+            card.sourceImageAssetId &&
+            this.getTotalRefImageCount() >= MAX_REMIX_REFERENCE_IMAGES
+          ) {
+            sel.includeImage = false;
+            this.host.onShowToast(
+              `최대 ${MAX_REMIX_REFERENCE_IMAGES}장 제한으로 이 카드의 이미지 참조를 자동 해제했습니다.`,
+            );
+          }
           sel.selected = checkbox.checked;
           this.render();
         });
@@ -1055,8 +1719,10 @@ export class RemixPanelController {
         const metaEl = document.createElement('div');
         metaEl.className = 'remix-material-meta';
         const detailPart = card.v5Details.length > 0 ? ` · V5 ${card.v5Details.length}` : '';
+        const imgPart =
+          sel.selected && sel.includeImage && card.sourceImageAssetId ? ' · 이미지 참조 ON' : '';
         const sourcePart = card.sourceMeta ? ` · ${card.sourceMeta}` : '';
-        metaEl.textContent = `태그 ${card.tags.length}개${detailPart}${sourcePart}`;
+        metaEl.textContent = `태그 ${card.tags.length}개${detailPart}${imgPart}${sourcePart}`;
         info.append(nameEl, metaEl);
         mainRow.appendChild(info);
 
@@ -1071,7 +1737,7 @@ export class RemixPanelController {
 
         item.appendChild(mainRow);
 
-        // 고급 모드 + 선택된 카드에만 역할/비중 컨트롤 표시
+        // 고급 모드 + 선택된 카드에만 역할 · 비중 · 이미지 참조 ON/OFF 컨트롤 표시
         if (isAdv && sel.selected) {
           const advRow = document.createElement('div');
           advRow.className = 'remix-material-adv';
@@ -1102,7 +1768,20 @@ export class RemixPanelController {
             sel.weight = weightSelect.value as RemixWeightLevel;
           });
 
-          advRow.append(roleSelect, weightSelect);
+          const imgRefBtn = document.createElement('button');
+          imgRefBtn.type = 'button';
+          const hasSourceImg = Boolean(card.sourceImageAssetId);
+          const isImgOn = hasSourceImg && sel.includeImage;
+          imgRefBtn.className = `remix-imgref-btn${isImgOn ? ' is-active' : ''}`;
+          imgRefBtn.disabled = !hasSourceImg;
+          imgRefBtn.textContent = isImgOn ? '🖼️ 참조 ON' : '🖼️ 참조';
+          imgRefBtn.title = hasSourceImg
+            ? '이 카드의 원본 이미지도 VLM에 함께 전송합니다 (기본 OFF)'
+            : '원본 이미지가 없는 텍스트 카드입니다';
+          imgRefBtn.setAttribute('aria-pressed', String(isImgOn));
+          imgRefBtn.addEventListener('click', () => this.handleToggleCardIncludeImage(card.id));
+
+          advRow.append(roleSelect, weightSelect, imgRefBtn);
           item.appendChild(advRow);
         }
 
@@ -1112,6 +1791,161 @@ export class RemixPanelController {
 
     section.appendChild(list);
     return section;
+  }
+
+  private renderReferenceImagesBlock(isAdv: boolean): HTMLElement {
+    const box = document.createElement('div');
+    box.className = `remix-ref-zone${this.refDragOver ? ' is-dragover' : ''}`;
+
+    const cardImgCount = countSelectedCardImages(this.cards, this.selectionMap);
+    const totalImages = cardImgCount + this.referenceImages.length;
+
+    const head = document.createElement('div');
+    head.className = 'remix-card-head';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'remix-ref-title';
+    const lbl = document.createElement('span');
+    lbl.textContent = `레퍼런스 이미지 (${totalImages}/${MAX_REMIX_REFERENCE_IMAGES})`;
+    titleWrap.appendChild(lbl);
+    if (cardImgCount > 0) {
+      const sub = document.createElement('span');
+      sub.className = 'meta-muted';
+      sub.textContent = `카드 ${cardImgCount} + 첨부 ${this.referenceImages.length}`;
+      titleWrap.appendChild(sub);
+    }
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.multiple = true;
+    fileInput.className = 'is-hidden';
+    fileInput.setAttribute('aria-label', '레퍼런스 이미지 선택');
+    fileInput.addEventListener('change', () => {
+      const files = fileInput.files ? Array.from(fileInput.files) : [];
+      fileInput.value = '';
+      if (files.length > 0) void this.handleAttachReferenceFiles(files);
+    });
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'remix-tiny-btn';
+    addBtn.disabled = this.refAttachBusy || totalImages >= MAX_REMIX_REFERENCE_IMAGES;
+    addBtn.textContent = this.refAttachBusy ? '압축 중...' : '+ 이미지 첨부';
+    addBtn.addEventListener('click', () => fileInput.click());
+
+    head.append(titleWrap, addBtn, fileInput);
+    box.appendChild(head);
+
+    // 드래그&드롭 바인딩
+    box.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      if (!this.refDragOver) {
+        this.refDragOver = true;
+        box.classList.add('is-dragover');
+      }
+    });
+    box.addEventListener('dragleave', (ev) => {
+      if (ev.target === box) {
+        this.refDragOver = false;
+        box.classList.remove('is-dragover');
+      }
+    });
+    box.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      this.refDragOver = false;
+      box.classList.remove('is-dragover');
+      const files = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
+      if (files.length > 0) void this.handleAttachReferenceFiles(files);
+    });
+
+    // 활성 카드 이미지 참조 요약 칩
+    const activeCardRefs = this.getSelectedCardInputs().filter((sel) => sel.includeImage);
+    if (activeCardRefs.length > 0) {
+      const cardRefRow = document.createElement('div');
+      cardRefRow.className = 'remix-chip-row';
+      for (const sel of activeCardRefs) {
+        const card = this.cards.find((c) => c.id === sel.cardId);
+        if (!card) continue;
+        const pill = document.createElement('span');
+        pill.className = 'remix-cardref-pill';
+        pill.textContent = `🖼️ 카드 ${sel.displayCode ?? ''} (${card.title.slice(0, 14)})`;
+        cardRefRow.appendChild(pill);
+      }
+      box.appendChild(cardRefRow);
+    }
+
+    if (this.referenceImages.length === 0) {
+      const dropHint = document.createElement('div');
+      dropHint.className = 'remix-ref-hint';
+      dropHint.textContent =
+        '이미지를 드롭하거나 Ctrl+V로 붙여넣으세요 (자동 768px 압축 · 최대 6장)';
+      box.appendChild(dropHint);
+    } else {
+      const strip = document.createElement('div');
+      strip.className = 'remix-ref-strip';
+
+      for (const ref of this.referenceImages) {
+        const cardEl = document.createElement('div');
+        cardEl.className = 'remix-ref-item';
+
+        const thumbBox = document.createElement('div');
+        thumbBox.className = 'remix-ref-thumb-wrap';
+        const thumbSrc = this.thumbUrlCache.get(ref.id);
+        if (thumbSrc) {
+          const img = document.createElement('img');
+          img.className = 'remix-ref-thumb';
+          img.src = thumbSrc;
+          img.alt = ref.label || '레퍼런스 이미지';
+          thumbBox.appendChild(img);
+        } else {
+          const placeholder = document.createElement('div');
+          placeholder.className = 'remix-ref-thumb remix-ref-thumb-empty';
+          placeholder.textContent = 'IMG';
+          thumbBox.appendChild(placeholder);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'remix-ref-del';
+        delBtn.textContent = '×';
+        delBtn.title = '레퍼런스 제거';
+        delBtn.setAttribute('aria-label', '레퍼런스 이미지 제거');
+        delBtn.addEventListener('click', () => void this.handleDeleteReferenceImage(ref.id));
+        thumbBox.appendChild(delBtn);
+
+        cardEl.appendChild(thumbBox);
+
+        if (isAdv) {
+          const roleSel = document.createElement('select');
+          roleSel.className = 'remix-ref-role-select';
+          roleSel.setAttribute('aria-label', `${ref.label || '레퍼런스'} 역할`);
+          for (const role of REFERENCE_IMAGE_ROLES) {
+            const opt = document.createElement('option');
+            opt.value = role;
+            opt.textContent = REFERENCE_IMAGE_ROLE_LABELS[role];
+            if (ref.role === role) opt.selected = true;
+            roleSel.appendChild(opt);
+          }
+          roleSel.addEventListener('change', () => {
+            this.handleChangeReferenceRole(ref.id, roleSel.value as ReferenceImageRole);
+          });
+          cardEl.appendChild(roleSel);
+        } else {
+          const cap = document.createElement('div');
+          cap.className = 'remix-ref-cap';
+          cap.textContent = ref.label || REFERENCE_IMAGE_ROLE_LABELS[ref.role];
+          cap.title = cap.textContent;
+          cardEl.appendChild(cap);
+        }
+
+        strip.appendChild(cardEl);
+      }
+
+      box.appendChild(strip);
+    }
+
+    return box;
   }
 
   private renderRemixControlsSection(isAdv: boolean): HTMLElement {
@@ -1153,7 +1987,7 @@ export class RemixPanelController {
     hint.textContent = REMIX_CREATIVITY_METAS[this.prefs.creativity].description;
     section.appendChild(hint);
 
-    // 고급 모드 전용 제어 영역 (보존 잠금 · 충돌 정책 · 출력 프로필 · 프로바이더 오버라이드)
+    // 고급 모드 전용 제어 영역 (보존 잠금 · 출력 포맷 · 충돌 해결 · 1안/3안 비교 · 프로바이더)
     if (isAdv) {
       const lockLabel = document.createElement('div');
       lockLabel.className = 'remix-field-label';
@@ -1179,6 +2013,28 @@ export class RemixPanelController {
       }
       lockLabel.appendChild(lockRow);
       section.appendChild(lockLabel);
+
+      // 1안 / 3안 비교 토글
+      const variantWrap = document.createElement('div');
+      variantWrap.className = 'remix-field-label';
+      variantWrap.textContent = '생성 후보 수';
+      const variantSeg = document.createElement('div');
+      variantSeg.className = 'remix-two-seg';
+      for (const three of [false, true] as const) {
+        const vBtn = document.createElement('button');
+        vBtn.type = 'button';
+        vBtn.className = `remix-seg-btn${this.prefs.generateThreeVariants === three ? ' is-active' : ''}`;
+        vBtn.textContent = three ? '3안 동시 비교 (보수·균형·파격)' : '1안 생성 (빠름)';
+        vBtn.addEventListener('click', () => {
+          if (this.prefs.generateThreeVariants === three) return;
+          this.prefs.generateThreeVariants = three;
+          void this.persistPrefs();
+          this.render();
+        });
+        variantSeg.appendChild(vBtn);
+      }
+      variantWrap.appendChild(variantSeg);
+      section.appendChild(variantWrap);
 
       const grid = document.createElement('div');
       grid.className = 'remix-adv-grid';
@@ -1312,6 +2168,9 @@ export class RemixPanelController {
       section.appendChild(avoidLabel);
     }
 
+    // 멀티 레퍼런스 이미지 첨부 & 드롭존
+    section.appendChild(this.renderReferenceImagesBlock(isAdv));
+
     // Fork 기준 배너
     if (this.forkParentNodeId) {
       const forkNode = this.history.find((n) => n.id === this.forkParentNodeId);
@@ -1340,8 +2199,12 @@ export class RemixPanelController {
     runBtn.textContent = this.isRunning
       ? '리믹스 생성 중... (클릭해 취소)'
       : this.forkParentNodeId
-        ? '이 시점에서 분기 리믹스 생성'
-        : '리믹스 프롬프트 생성';
+        ? this.prefs.generateThreeVariants
+          ? '이 시점에서 3안 분기 리믹스 생성'
+          : '이 시점에서 분기 리믹스 생성'
+        : this.prefs.generateThreeVariants
+          ? '3안 비교 리믹스 생성'
+          : '리믹스 프롬프트 생성';
     runBtn.addEventListener('click', () => void this.handleRunRemix());
     runRow.appendChild(runBtn);
     section.appendChild(runRow);
@@ -1356,7 +2219,7 @@ export class RemixPanelController {
     return section;
   }
 
-  private renderResultSection(): HTMLElement {
+  private renderResultSection(_isAdv: boolean): HTMLElement {
     const section = document.createElement('section');
     section.className = 'remix-card';
 
@@ -1448,6 +2311,34 @@ export class RemixPanelController {
       return section;
     }
 
+    // 3안 비교 세그먼트 탭 (같은 variantGroupId 소속 형제 노드가 2개 이상일 때)
+    const variantSiblings = getVariantGroupNodes(this.history, active);
+    if (variantSiblings.length > 1) {
+      const variantTabs = document.createElement('div');
+      variantTabs.className = 'remix-variant-tabs';
+      variantTabs.setAttribute('role', 'tablist');
+      variantTabs.setAttribute('aria-label', '3안 결과 비교 탭');
+      for (const sibling of variantSiblings) {
+        const tabBtn = document.createElement('button');
+        tabBtn.type = 'button';
+        tabBtn.setAttribute('role', 'tab');
+        const isCurrent = sibling.id === active.id;
+        tabBtn.setAttribute('aria-selected', String(isCurrent));
+        tabBtn.className = `remix-variant-tab${isCurrent ? ' is-active' : ''}`;
+        const vLabel = sibling.variantLabel
+          ? REMIX_VARIANT_LABELS[sibling.variantLabel]
+          : '후보';
+        tabBtn.textContent = vLabel;
+        tabBtn.addEventListener('click', () => {
+          if (sibling.id === this.activeNodeId) return;
+          this.selectHistoryNode(sibling.id);
+          this.render();
+        });
+        variantTabs.appendChild(tabBtn);
+      }
+      section.appendChild(variantTabs);
+    }
+
     const editor = document.createElement('textarea');
     editor.className = 'remix-result-textarea';
     editor.setAttribute('aria-label', '리믹스 결과 프롬프트');
@@ -1464,6 +2355,7 @@ export class RemixPanelController {
       if (nextDirty !== this.resultDirty) {
         this.resultDirty = nextDirty;
         commitBtn.disabled = !this.resultDirty;
+        this.syncChipDrawerDirtyBanner(chipDrawerWrap, active);
       }
     });
     section.appendChild(editor);
@@ -1474,9 +2366,13 @@ export class RemixPanelController {
     const metaSpan = document.createElement('span');
     metaSpan.className = 'meta-muted';
     const modeLabel = REMIX_CREATIVITY_METAS[active.inputsSnapshot.creativity].shortLabel;
+    const imgMeta =
+      active.inputsSnapshot.referenceImageCount > 0
+        ? ` · 이미지 ${active.inputsSnapshot.referenceImageCount}`
+        : '';
     const modelMeta = active.inputsSnapshot.model ? ` · ${active.inputsSnapshot.model}` : '';
     const timeMeta = active.inputsSnapshot.elapsedMs ? ` · ${active.inputsSnapshot.elapsedMs}ms` : '';
-    metaSpan.textContent = `${active.source === 'manual-edit' ? '수동 편집' : modeLabel}${modelMeta}${timeMeta}`;
+    metaSpan.textContent = `${active.source === 'manual-edit' ? '수동 편집' : modeLabel}${imgMeta}${modelMeta}${timeMeta}`;
 
     const rightBtns = document.createElement('div');
     rightBtns.className = 'remix-card-actions';
@@ -1500,6 +2396,12 @@ export class RemixPanelController {
     footerRow.append(metaSpan, rightBtns);
     section.appendChild(footerRow);
 
+    // 결과 태그·자연어 칩 개별 ON/OFF 드로어
+    const chipDrawerWrap = this.renderOutputChipDrawer(active);
+    if (chipDrawerWrap) {
+      section.appendChild(chipDrawerWrap);
+    }
+
     if (active.output.koSummary || active.output.rationale) {
       const koBox = document.createElement('div');
       koBox.className = 'remix-result-ko';
@@ -1518,6 +2420,128 @@ export class RemixPanelController {
     }
 
     return section;
+  }
+
+  private renderOutputChipDrawer(active: HistoryNode): HTMLElement | null {
+    const totalCount = active.output.tags.length + active.output.naturalDetails.length;
+    if (totalCount === 0) return null;
+
+    const disabledSet = new Set(active.output.disabledItemIds);
+    const disabledCount =
+      active.output.tags.filter((t) => disabledSet.has(makeTagDisableId(t))).length +
+      active.output.naturalDetails.filter((d) => disabledSet.has(d.id)).length;
+    const activeCount = totalCount - disabledCount;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'remix-chip-drawer';
+
+    const head = document.createElement('div');
+    head.className = 'remix-card-head';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'fold-head-btn';
+    toggleBtn.textContent = `${this.chipDrawerOpen ? '▾' : '▸'} 칩 개별 편집 (${activeCount}/${totalCount})`;
+    toggleBtn.addEventListener('click', () => {
+      this.chipDrawerOpen = !this.chipDrawerOpen;
+      this.render();
+    });
+    head.appendChild(toggleBtn);
+
+    if (disabledCount > 0) {
+      const rightBox = document.createElement('div');
+      rightBox.className = 'remix-row-actions';
+      const badge = document.createElement('span');
+      badge.className = 'meta-muted';
+      badge.textContent = `${disabledCount}개 제외`;
+      rightBox.appendChild(badge);
+
+      if (this.chipDrawerOpen) {
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'remix-tiny-btn';
+        resetBtn.textContent = '모두 켜기';
+        resetBtn.disabled = this.resultDirty;
+        resetBtn.addEventListener('click', () => void this.handleResetOutputChips(active.id));
+        rightBox.appendChild(resetBtn);
+      }
+      head.appendChild(rightBox);
+    }
+
+    wrap.appendChild(head);
+
+    if (!this.chipDrawerOpen) {
+      return wrap;
+    }
+
+    const dirtyNotice = document.createElement('div');
+    dirtyNotice.className = `remix-chip-dirty-note${this.resultDirty ? '' : ' is-hidden'}`;
+    dirtyNotice.textContent =
+      '직접 편집 중인 내용이 있습니다. "수정 커밋"을 저장하거나 되돌린 뒤 칩을 토글할 수 있습니다.';
+    wrap.appendChild(dirtyNotice);
+
+    if (active.output.tags.length > 0) {
+      const tagRow = document.createElement('div');
+      tagRow.className = 'remix-chip-row';
+      for (const tag of active.output.tags) {
+        const disableId = makeTagDisableId(tag);
+        const isOff = disabledSet.has(disableId);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `remix-out-chip${isOff ? ' is-disabled' : ''}`;
+        btn.textContent = tag;
+        btn.disabled = this.resultDirty;
+        btn.setAttribute('aria-pressed', String(!isOff));
+        btn.addEventListener('click', () => void this.handleToggleOutputChip(active.id, disableId));
+        tagRow.appendChild(btn);
+      }
+      wrap.appendChild(tagRow);
+    }
+
+    if (active.output.naturalDetails.length > 0) {
+      const detailList = document.createElement('div');
+      detailList.className = 'remix-out-detail-list';
+      for (const detail of active.output.naturalDetails) {
+        const isOff = disabledSet.has(detail.id);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `remix-out-detail-chip${isOff ? ' is-disabled' : ''}`;
+        btn.disabled = this.resultDirty;
+        btn.setAttribute('aria-pressed', String(!isOff));
+
+        const enLine = document.createElement('div');
+        enLine.className = 'remix-out-detail-en';
+        enLine.textContent = detail.text;
+        btn.appendChild(enLine);
+
+        if (detail.ko) {
+          const koLine = document.createElement('div');
+          koLine.className = 'remix-out-detail-ko';
+          koLine.textContent = detail.ko;
+          btn.appendChild(koLine);
+        }
+
+        btn.addEventListener('click', () => void this.handleToggleOutputChip(active.id, detail.id));
+        detailList.appendChild(btn);
+      }
+      wrap.appendChild(detailList);
+    }
+
+    return wrap;
+  }
+
+  private syncChipDrawerDirtyBanner(drawer: HTMLElement | null, _active: HistoryNode): void {
+    if (!drawer) return;
+    const notice = drawer.querySelector('.remix-chip-dirty-note');
+    if (notice) {
+      notice.classList.toggle('is-hidden', !this.resultDirty);
+    }
+    const buttons = drawer.querySelectorAll<HTMLButtonElement>(
+      '.remix-out-chip, .remix-out-detail-chip, .remix-tiny-btn',
+    );
+    for (const btn of buttons) {
+      btn.disabled = this.resultDirty;
+    }
   }
 
   private renderHistorySection(isAdv: boolean): HTMLElement {
@@ -1609,6 +2633,13 @@ export class RemixPanelController {
         (row.node.source === 'manual-edit' ? '수동 편집' : `${modeName} 리믹스`);
       lbl.appendChild(name);
 
+      if (row.node.variantGroupId && row.node.variantLabel) {
+        const vBadge = document.createElement('span');
+        vBadge.className = 'remix-variant-pill';
+        vBadge.textContent = REMIX_VARIANT_LABELS[row.node.variantLabel];
+        lbl.appendChild(vBadge);
+      }
+
       const starBtn = document.createElement('button');
       starBtn.type = 'button';
       starBtn.className = `remix-tiny-btn${row.node.starred ? ' is-starred' : ''}`;
@@ -1630,18 +2661,38 @@ export class RemixPanelController {
 
       const diffBox = document.createElement('div');
       diffBox.className = 'remix-diff-badges';
+      const isDiffExpanded = isAdv && this.expandedDiffNodeIds.has(row.node.id);
+
       if (isAdv && row.parentNode) {
         const addCount =
           row.diffFromParent.addedTags.length + row.diffFromParent.addedDetails.length;
         const delCount =
           row.diffFromParent.removedTags.length + row.diffFromParent.removedDetails.length;
+
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = `remix-diff-toggle-btn${isDiffExpanded ? ' is-open' : ''}`;
+        diffBtn.title = '부모 노드 대비 상세 Diff 보기';
+
         const addSpan = document.createElement('span');
         addSpan.className = 'remix-diff-add';
         addSpan.textContent = `+${addCount}`;
         const delSpan = document.createElement('span');
         delSpan.className = 'remix-diff-del';
         delSpan.textContent = `-${delCount}`;
-        diffBox.append(addSpan, delSpan);
+        const arrowSpan = document.createElement('span');
+        arrowSpan.textContent = isDiffExpanded ? ' ▾' : ' ▸';
+        diffBtn.append(addSpan, document.createTextNode(' '), delSpan, arrowSpan);
+        diffBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (this.expandedDiffNodeIds.has(row.node.id)) {
+            this.expandedDiffNodeIds.delete(row.node.id);
+          } else {
+            this.expandedDiffNodeIds.add(row.node.id);
+          }
+          this.render();
+        });
+        diffBox.appendChild(diffBtn);
       } else {
         const tSpan = document.createElement('span');
         tSpan.className = 'meta-muted';
@@ -1674,6 +2725,63 @@ export class RemixPanelController {
       bottom.append(diffBox, rowActions);
 
       item.append(top, snippet, bottom);
+
+      // 고급 모드 상세 Diff 패널
+      if (isDiffExpanded && row.parentNode) {
+        const detailEl = document.createElement('div');
+        detailEl.className = 'remix-diff-detail';
+        detailEl.addEventListener('click', (ev) => ev.stopPropagation());
+
+        const { addedTags, removedTags, addedDetails, removedDetails } = row.diffFromParent;
+        const hasAnyDiff =
+          addedTags.length > 0 ||
+          removedTags.length > 0 ||
+          addedDetails.length > 0 ||
+          removedDetails.length > 0;
+
+        if (!hasAnyDiff) {
+          const sameEl = document.createElement('div');
+          sameEl.className = 'meta-muted';
+          sameEl.textContent = '부모 노드와 동일한 태그·디테일입니다.';
+          detailEl.appendChild(sameEl);
+        } else {
+          if (addedTags.length > 0 || removedTags.length > 0) {
+            const chipWrap = document.createElement('div');
+            chipWrap.className = 'remix-diff-chips';
+            for (const tag of addedTags) {
+              const chip = document.createElement('span');
+              chip.className = 'remix-diff-chip is-add';
+              chip.textContent = `+ ${tag}`;
+              chipWrap.appendChild(chip);
+            }
+            for (const tag of removedTags) {
+              const chip = document.createElement('span');
+              chip.className = 'remix-diff-chip is-del';
+              chip.textContent = `- ${tag}`;
+              chipWrap.appendChild(chip);
+            }
+            detailEl.appendChild(chipWrap);
+          }
+
+          for (const d of addedDetails) {
+            const line = document.createElement('div');
+            line.className = 'remix-diff-line is-add';
+            line.textContent = `+ ${d}`;
+            line.title = d;
+            detailEl.appendChild(line);
+          }
+          for (const d of removedDetails) {
+            const line = document.createElement('div');
+            line.className = 'remix-diff-line is-del';
+            line.textContent = `- ${d}`;
+            line.title = d;
+            detailEl.appendChild(line);
+          }
+        }
+
+        item.appendChild(detailEl);
+      }
+
       list.appendChild(item);
     }
 

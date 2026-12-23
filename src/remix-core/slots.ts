@@ -487,3 +487,46 @@ export function diffRemixOutputs(
 
   return { addedTags, removedTags, addedDetails, removedDetails };
 }
+
+/**
+ * 결과 출력 payload에서 특정 칩(태그 `tag:<norm>` 또는 자연어 detail.id)의 비활성 상태를 토글하고
+ * 출력 프로필·포맷 옵션에 맞춰 `composedText`를 즉시 재조합한다.
+ */
+export function toggleOutputItemDisabled(
+  output: RemixOutputPayload,
+  itemId: string,
+  profile: RemixOutputProfile,
+  opts?: RemixOutputFormatOptions,
+): RemixOutputPayload {
+  const nextSet = new Set(output.disabledItemIds);
+  if (nextSet.has(itemId)) {
+    nextSet.delete(itemId);
+  } else {
+    nextSet.add(itemId);
+  }
+  const disabledItemIds = Array.from(nextSet);
+  const nextPayload: RemixOutputPayload = {
+    ...output,
+    disabledItemIds,
+    manualOverride: false,
+    composedText: '',
+  };
+  nextPayload.composedText = composeRemixOutputText(nextPayload, profile, opts);
+  return nextPayload;
+}
+
+/** 결과 출력의 모든 칩 비활성 상태를 해제하고 `composedText`를 재조합한다. */
+export function resetOutputDisabledItems(
+  output: RemixOutputPayload,
+  profile: RemixOutputProfile,
+  opts?: RemixOutputFormatOptions,
+): RemixOutputPayload {
+  const nextPayload: RemixOutputPayload = {
+    ...output,
+    disabledItemIds: [],
+    manualOverride: false,
+    composedText: '',
+  };
+  nextPayload.composedText = composeRemixOutputText(nextPayload, profile, opts);
+  return nextPayload;
+}
