@@ -141,35 +141,50 @@
           </button>
         </section>
 
-        <!-- 실시간 임계값 슬라이더 (AI 결과 있을 때 표시) -->
+        <!-- 실시간 임계값 슬라이더 (AI 결과 있을 때 표시 · 기본 접힘) -->
         <section id="threshold-card" class="card threshold-card is-hidden">
-          <div class="slider-row">
-            <label for="slider-general">General 임계값</label>
-            <input
-              id="slider-general"
-              type="range"
-              min="0.05"
-              max="0.95"
-              step="0.01"
-              value="0.35"
-            />
-            <span id="val-general" class="slider-val">0.35</span>
-          </div>
-          <div class="slider-row">
-            <label for="slider-character">Character 임계값</label>
-            <input
-              id="slider-character"
-              type="range"
-              min="0.05"
-              max="0.99"
-              step="0.01"
-              value="0.85"
-            />
-            <span id="val-character" class="slider-val">0.85</span>
+          <button
+            id="btn-fold-threshold"
+            type="button"
+            class="fold-head-btn"
+            aria-expanded="false"
+            aria-controls="threshold-body"
+          >
+            <span class="fold-head-left">
+              <span id="icon-fold-threshold" class="fold-chevron" aria-hidden="true">▸</span>
+              <span>임계값 조절</span>
+            </span>
+            <span id="threshold-summary" class="fold-summary">General 0.35 · Character 0.85</span>
+          </button>
+          <div id="threshold-body" class="threshold-body is-hidden">
+            <div class="slider-row">
+              <label for="slider-general">General 임계값</label>
+              <input
+                id="slider-general"
+                type="range"
+                min="0.05"
+                max="0.95"
+                step="0.01"
+                value="0.35"
+              />
+              <span id="val-general" class="slider-val">0.35</span>
+            </div>
+            <div class="slider-row">
+              <label for="slider-character">Character 임계값</label>
+              <input
+                id="slider-character"
+                type="range"
+                min="0.05"
+                max="0.99"
+                step="0.01"
+                value="0.85"
+              />
+              <span id="val-character" class="slider-val">0.85</span>
+            </div>
           </div>
         </section>
 
-        <!-- 추출 프리셋 & 문법 컨트롤 -->
+        <!-- 추출 프리셋 & 문법 · 번역 컨트롤 -->
         <section id="controls-card" class="card controls-card">
           <div id="preset-bar" class="preset-bar" role="radiogroup" aria-label="태그 추출 프리셋"></div>
           <div id="category-filters" class="category-filters is-hidden"></div>
@@ -192,6 +207,32 @@
                 로컬 \( \)
               </button>
             </div>
+            <div class="lang-toggle" role="group" aria-label="태그·V5 표시 언어 (복사 프롬프트는 영문 유지)">
+              <button
+                id="btn-lang-en"
+                type="button"
+                class="lang-btn is-active"
+                title="영문 원본 표시 (하단 호버 바에서 한글 확인)"
+              >
+                EN
+              </button>
+              <button
+                id="btn-lang-bi"
+                type="button"
+                class="lang-btn"
+                title="영문 + 한글 병기 표시 (복사 프롬프트는 영문 유지)"
+              >
+                한·영
+              </button>
+              <button
+                id="btn-lang-ko"
+                type="button"
+                class="lang-btn"
+                title="한글 단독 표시 (하단 호버 바에서 영문 확인 · 복사는 영문 유지)"
+              >
+                한글
+              </button>
+            </div>
             <label
               id="wrap-design-props"
               class="toggle-chip toggle-chip-pill"
@@ -212,6 +253,14 @@
               <span id="copy-count" class="copy-count">0개 선택</span>
             </div>
             <div class="copy-box-actions">
+              <button
+                id="btn-vlm-linebreak"
+                type="button"
+                class="vlm-lb-btn is-hidden"
+                title="V5 보강 문장 줄바꿈 방식 전환 (가중치별 / 줄마다 / 붙임)"
+              >
+                ↵ 문장: 가중치별
+              </button>
               <label
                 id="wrap-line-break"
                 class="toggle-chip toggle-chip-pill toggle-chip-pill-blue"
@@ -244,14 +293,29 @@
           </div>
         </section>
 
-        <!-- VLM 심층 보강 (NAI v5 자연어 디테일 칩) -->
+        <!-- VLM 심층 보강 (NAI v5 자연어 디테일 칩 + 개별 가중치 드로어 + 접기/펼치기) -->
         <section id="vlm-details-card" class="card vlm-details-card is-hidden">
           <div class="vlm-details-head">
-            <div class="vlm-details-title">
+            <button
+              id="btn-fold-vlm"
+              type="button"
+              class="fold-head-btn vlm-fold-btn"
+              aria-expanded="true"
+              aria-controls="vlm-details-body"
+            >
+              <span id="icon-fold-vlm" class="fold-chevron fold-chevron-vlm" aria-hidden="true">▾</span>
               <span class="pill pill-vlm">V5 보강</span>
               <span id="vlm-details-meta" class="meta-muted"></span>
-            </div>
+            </button>
             <div class="vlm-details-actions">
+              <button
+                id="btn-vlm-reset-overrides"
+                type="button"
+                class="link-btn vlm-action-btn vlm-action-warn is-hidden"
+                title="모든 개별 문장 가중치를 전체 기준으로 초기화합니다"
+              >
+                개별 초기화
+              </button>
               <button id="btn-vlm-toggle-all" type="button" class="link-btn vlm-action-btn">
                 전체 끄기
               </button>
@@ -263,58 +327,78 @@
               </button>
             </div>
           </div>
-          <div class="vlm-weight-bar">
-            <span
-              class="vlm-weight-label"
-              title="V5 보강 블록 전체 가중치 (1.0 = 원본 그대로, 조절 시 NAI 0.7::… :: / 로컬 (…:0.7) 적용)"
-            >
-              전체 가중치
-            </span>
-            <button
-              id="btn-vlm-weight-dec"
-              type="button"
-              class="vlm-step-btn"
-              title="가중치 0.1 감소"
-              aria-label="가중치 0.1 감소"
-            >
-              −
-            </button>
-            <input
-              id="slider-vlm-weight"
-              type="range"
-              min="0.1"
-              max="2.0"
-              step="0.1"
-              value="1.0"
-              aria-label="V5 보강 전체 가중치"
-            />
-            <button
-              id="btn-vlm-weight-inc"
-              type="button"
-              class="vlm-step-btn"
-              title="가중치 0.1 증가"
-              aria-label="가중치 0.1 증가"
-            >
-              +
-            </button>
-            <span id="val-vlm-weight" class="vlm-weight-val">1.0</span>
-            <button
-              id="btn-vlm-weight-reset"
-              type="button"
-              class="vlm-reset-btn"
-              title="기본값 1.0으로 초기화"
-              disabled
-            >
-              기본
-            </button>
+          <div id="vlm-details-body" class="vlm-details-body">
+            <div class="vlm-weight-bar">
+              <span
+                class="vlm-weight-label"
+                title="개별 가중치를 지정하지 않은 V5 문장에 적용되는 전체 기준 가중치 (1.0 = 원본 그대로)"
+              >
+                전체 기준
+              </span>
+              <button
+                id="btn-vlm-weight-dec"
+                type="button"
+                class="vlm-step-btn"
+                title="가중치 0.1 감소"
+                aria-label="가중치 0.1 감소"
+              >
+                −
+              </button>
+              <input
+                id="slider-vlm-weight"
+                type="range"
+                min="0.1"
+                max="2.0"
+                step="0.1"
+                value="1.0"
+                aria-label="V5 보강 전체 기준 가중치"
+              />
+              <button
+                id="btn-vlm-weight-inc"
+                type="button"
+                class="vlm-step-btn"
+                title="가중치 0.1 증가"
+                aria-label="가중치 0.1 증가"
+              >
+                +
+              </button>
+              <span id="val-vlm-weight" class="vlm-weight-val">1.0</span>
+              <button
+                id="btn-vlm-weight-reset"
+                type="button"
+                class="vlm-reset-btn"
+                title="기본값 1.0으로 초기화"
+                disabled
+              >
+                기본
+              </button>
+            </div>
+            <div id="vlm-stale-hint" class="vlm-stale-hint is-hidden"></div>
+            <div id="vlm-chip-list" class="vlm-chip-list"></div>
           </div>
-          <div id="vlm-stale-hint" class="vlm-stale-hint is-hidden"></div>
-          <div id="vlm-chip-list" class="vlm-chip-list"></div>
         </section>
 
-        <!-- 태그 칩 목록 -->
-        <section id="tag-groups" class="tag-groups">
-          <div class="empty-tags-hint">추출된 태그가 여기에 분류별로 표시됩니다.</div>
+        <!-- 태그 칩 목록 (대분류 접기/펼치기 지원) -->
+        <section id="tag-section-card" class="card tag-section-card">
+          <div class="tag-section-head">
+            <button
+              id="btn-fold-tags"
+              type="button"
+              class="fold-head-btn tag-fold-btn"
+              aria-expanded="true"
+              aria-controls="tag-groups"
+            >
+              <span class="fold-head-left">
+                <span id="icon-fold-tags" class="fold-chevron" aria-hidden="true">▾</span>
+                <span>단부루 추출 태그</span>
+                <span id="tag-section-count" class="meta-muted"></span>
+              </span>
+            </button>
+            <span id="tag-lang-hint" class="tag-lang-hint"></span>
+          </div>
+          <div id="tag-groups" class="tag-groups">
+            <div class="empty-tags-hint">추출된 태그가 여기에 분류별로 표시됩니다.</div>
+          </div>
         </section>
       </main>
 
@@ -426,8 +510,99 @@
           </div>
         </section>
 
+        <section id="font-settings-card" class="card">
+          <div class="section-head">
+            <h2>4. 화면 · 글꼴 크기</h2>
+            <span class="pill pill-ai">즉시 반영</span>
+          </div>
+          <p class="help-text">
+            사이드패널 전체 UI 글자 크기와 복사 프롬프트 창의 글꼴 크기를 조절합니다. 변경 즉시
+            반영되며 브라우저에 자동 저장됩니다.
+          </p>
+
+          <div class="font-setting-block">
+            <div class="font-setting-head">
+              <span class="font-setting-label">전체 UI 글자 크기</span>
+              <span id="ui-font-scale-meta" class="font-setting-meta">표준 (100%)</span>
+            </div>
+            <div class="font-stepper">
+              <button
+                id="btn-ui-font-dec"
+                type="button"
+                class="font-step-btn"
+                title="전체 UI 글자 크기 5% 축소"
+                aria-label="전체 UI 글자 크기 축소"
+              >
+                −
+              </button>
+              <button
+                id="btn-ui-font-reset"
+                type="button"
+                class="font-step-val"
+                title="클릭하여 표준(100%)으로 초기화"
+              >
+                100%
+              </button>
+              <button
+                id="btn-ui-font-inc"
+                type="button"
+                class="font-step-btn"
+                title="전체 UI 글자 크기 5% 확대"
+                aria-label="전체 UI 글자 크기 확대"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div class="font-setting-block">
+            <div class="font-setting-head">
+              <span class="font-setting-label">복사 프롬프트 글자 크기</span>
+              <span id="prompt-font-size-meta" class="font-setting-meta">
+                Pretendard 400 · 줄간격 1.42 · UI 연동
+              </span>
+            </div>
+            <div class="font-stepper">
+              <button
+                id="btn-prompt-font-dec"
+                type="button"
+                class="font-step-btn"
+                title="프롬프트 글자 크기 0.5px 축소"
+                aria-label="복사 프롬프트 글자 크기 축소"
+              >
+                −
+              </button>
+              <button
+                id="btn-prompt-font-reset"
+                type="button"
+                class="font-step-val"
+                title="클릭하여 UI 배율 자동 연동(기본 12.5px)으로 복원"
+              >
+                12.5px (연동)
+              </button>
+              <button
+                id="btn-prompt-font-inc"
+                type="button"
+                class="font-step-btn"
+                title="프롬프트 글자 크기 0.5px 확대"
+                aria-label="복사 프롬프트 글자 크기 확대"
+              >
+                +
+              </button>
+            </div>
+            <div class="copy-preview font-mini-preview" aria-label="복사 프롬프트 글꼴 크기 미리보기">
+              <div class="preview-row">
+                <span class="preview-seg font-mini-seg-apparel">1girl, solo, bodysuit, white jacket, bare shoulders,</span>
+              </div>
+              <div class="preview-row">
+                <span class="preview-seg font-mini-seg-vlm">0.8::The cropped outer layer features a raised hood collar. ::</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="card">
-          <h2>4. 출력 포맷 (고급)</h2>
+          <h2>5. 출력 포맷 (고급)</h2>
           <p class="help-text">
             AI 이미지 생성 모델 표준값(쉼표 구분 · 마지막 쉼표 · 밑줄→공백)이 기본 적용됩니다.
             특수 용도에서만 변경하세요. (괄호 이스케이프·카테고리 줄바꿈은 태그 결과 탭에서 바로
@@ -450,11 +625,18 @@
               <input id="opt-underscore" type="checkbox" checked />
               <span>밑줄 → 공백 (_ → 공백)</span>
             </label>
+            <label
+              class="toggle-chip"
+              title="오프라인 Booru 한글 사전에 없는 희귀 일반 태그를 온라인으로 보조 번역해 로컬 캐시에 저장합니다"
+            >
+              <input id="opt-online-tag-translate" type="checkbox" checked />
+              <span>미등록 단부루 태그 온라인 자동 번역 (로컬 캐시)</span>
+            </label>
           </div>
         </section>
 
         <section class="card">
-          <h2>5. Booru 퀵 복사 · 검색 편의 · 우클릭 메뉴</h2>
+          <h2>6. Booru 퀵 복사 · 검색 편의 · 우클릭 메뉴</h2>
           <p class="help-text">
             Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
             아래에 원클릭 태그 복사 버튼을 표시하고, Gelbooru 검색 화면에 등급·정렬·점수 퀵 필터
@@ -486,7 +668,7 @@
 
         <section id="vlm-settings-card" class="card">
           <div class="section-head">
-            <h2>6. VLM 심층 보강 (NAI v5 자연어 · 선택)</h2>
+            <h2>7. VLM 심층 보강 (NAI v5 자연어 · 선택)</h2>
             <span id="vlm-config-pill" class="pill pill-muted">미설정</span>
           </div>
           <p class="help-text">
@@ -646,6 +828,16 @@
           </div>
 
           <div class="field">
+            <label
+              class="toggle-chip"
+              title="V5 보강 JSON 응답에 자연스러운 한국어 번역(ko)을 함께 받습니다 (추가 API 호출 없음)"
+            >
+              <input id="opt-vlm-include-ko" type="checkbox" checked />
+              <span>V5 보강 생성 시 한글 번역 함께 수신 (추가 호출 없음)</span>
+            </label>
+          </div>
+
+          <div class="field">
             <label for="textarea-vlm-custom">추가 지시문 (선택 · 최대 600자)</label>
             <textarea
               id="textarea-vlm-custom"
@@ -660,7 +852,7 @@
 
         <section id="update-card" class="card">
           <div class="section-head">
-            <h2>7. 버전 · 업데이트</h2>
+            <h2>8. 버전 · 업데이트</h2>
             <span id="current-version-pill" class="pill pill-muted">v0.3.0</span>
           </div>
           <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>
@@ -680,6 +872,11 @@
           </div>
         </section>
       </section>
+
+      <!-- 하단 고정 1줄 영↔한 호버 대조 바 -->
+      <div id="hover-compare-bar" class="hover-compare-bar is-hidden" aria-live="polite">
+        태그나 문장에 마우스를 올리면 영문↔한글 대조가 표시됩니다.
+      </div>
 
       <!-- 복사/상태 토스트 -->
       <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>

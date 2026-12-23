@@ -253,10 +253,21 @@ export const PREVIEW_HEIGHT_MIN = 64;
 export const PREVIEW_HEIGHT_DEFAULT = 116;
 export const PREVIEW_HEIGHT_MAX = 420;
 
+export const UI_FONT_SCALE_MIN = 85;
+export const UI_FONT_SCALE_DEFAULT = 100;
+export const UI_FONT_SCALE_MAX = 125;
+export const UI_FONT_SCALE_STEP = 5;
+
+export const PROMPT_FONT_SIZE_MIN = 10.5;
+export const PROMPT_FONT_SIZE_DEFAULT = 12.5;
+export const PROMPT_FONT_SIZE_MAX = 18;
+export const PROMPT_FONT_SIZE_STEP = 0.5;
+
 export const VLM_WEIGHT_MIN = 0.1;
 export const VLM_WEIGHT_MAX = 2.0;
 export const VLM_WEIGHT_STEP = 0.1;
 export const VLM_WEIGHT_DEFAULT = 1.0;
+export const VLM_WEIGHT_PRESETS = [0.4, 0.6, 1.0, 1.2, 1.5] as const;
 
 export const DEFAULT_SETTINGS: FormatSettings = {
   settingsVersion: SETTINGS_VERSION,
@@ -285,6 +296,16 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   showPageQuickCopy: true,
   showGelbooruSearchBar: true,
   imageContextMenuMode: 'quick-copy',
+  displayLangMode: 'en',
+  vlmLineBreakMode: 'weight',
+  enableOnlineTagTranslate: true,
+  uiFold: {
+    threshold: true,
+    vlm: false,
+    tags: false,
+  },
+  uiFontScale: UI_FONT_SCALE_DEFAULT,
+  promptFontSize: null,
 };
 
 export const DEFAULT_GELBOORU_SEARCH_PREFS: GelbooruSearchPrefs = {
@@ -325,6 +346,7 @@ export const STORAGE_KEYS = {
   GELBOORU_SEARCH_PREFS: 'booruTagExtractor.gelbooruSearchPrefs.v1',
   VLM_SETTINGS: 'booruTagExtractor.vlmSettings.v1',
   VLM_SECRETS: 'booruTagExtractor.vlmSecrets.v1',
+  TAG_KO_CACHE: 'booruTagExtractor.tagKoCache.v1',
   PENDING_ACTION: 'booruTagExtractor.pendingAction.v1',
   UPDATE_STATE: 'booruTagExtractor.updateState.v1',
 } as const;

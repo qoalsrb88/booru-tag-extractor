@@ -69,36 +69,39 @@ const GEMINI_BLOCK_REASONS = new Set([
   'OTHER',
 ]);
 
-const GEMINI_RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    details: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          category: {
-            type: 'STRING',
-            enum: [
-              'appearance',
-              'outfit',
-              'pose',
-              'expression',
-              'lighting',
-              'background',
-              'object',
-              'style',
-              'general',
-            ],
+function buildGeminiResponseSchema(includeKorean: boolean) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      details: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            category: {
+              type: 'STRING',
+              enum: [
+                'appearance',
+                'outfit',
+                'pose',
+                'expression',
+                'lighting',
+                'background',
+                'object',
+                'style',
+                'general',
+              ],
+            },
+            text: { type: 'STRING' },
+            ...(includeKorean ? { ko: { type: 'STRING' } } : {}),
           },
-          text: { type: 'STRING' },
+          required: includeKorean ? ['category', 'text', 'ko'] : ['category', 'text'],
         },
-        required: ['category', 'text'],
       },
     },
-  },
-  required: ['details'],
-};
+    required: ['details'],
+  };
+}
 
 function sanitizeErrorSnippet(raw: string, apiKey?: string): string {
   let msg = raw.replace(/\s+/g, ' ').trim();
@@ -270,7 +273,7 @@ async function callGeminiVision(
       generationConfig: {
         temperature: 0.3,
         responseMimeType: 'application/json',
-        responseSchema: GEMINI_RESPONSE_SCHEMA,
+        responseSchema: buildGeminiResponseSchema(Boolean(prompts.includeKorean)),
         ...(withThinking && effort !== 'auto'
           ? { thinkingConfig: { thinkingBudget: GEMINI_THINKING_BUDGETS[effort] } }
           : {}),

@@ -5,12 +5,15 @@ import {
   buildCopyGroups,
   buildCopyText,
   buildVlmOnlyCopyText,
+  buildVlmOutputSegments,
   compareBooruAndAiTags,
   formatSingleTag,
   formatVlmWeightValue,
   normalizeVlmWeight,
   parseBlacklistInput,
+  resolveEffectiveVlmWeight,
   selectDisplayTags,
+  type WeightedVlmEntry,
 } from '../src/shared/tag-format';
 import type { FormatSettings, TagItem } from '../src/shared/types';
 
@@ -256,5 +259,80 @@ describe('태그 포맷팅·필터링·비교 로직', () => {
     // VLM 항목이 비어있으면 가중치가 1.0이 아니어도 빈 래퍼를 출력하지 않는다
     expect(buildCombinedCopyText(groups, [], settings, 'phrases', 0.7)).toBe('android, cyborg,');
     expect(buildVlmOnlyCopyText([], settings, 'phrases', 0.7)).toBe('');
+  });
+
+  it('V5 개별 문장 가중치(상속+오버라이드·연속 동일 가중치 병합·1.0 기호 생략)와 3종 줄바꿈 정책을 정확히 직렬화한다', () => {
+    expect(resolveEffectiveVlmWeight(null, 0.6)).toEqual({ weight: 0.6, isOverride: false });
+    expect(resolveEffectiveVlmWeight(0.6, 0.6)).toEqual({ weight: 0.6, isOverride: false });
+    expect(resolveEffectiveVlmWeight(1.2, 0.6)).toEqual({ weight: 1.2, isOverride: true });
+
+    const settings: FormatSettings = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      extractionPreset: 'raw-all',
+      escapeParens: false,
+      lineBreakByCategory: true,
+      trailingComma: true,
+    };
+
+    const entries: WeightedVlmEntry[] = [
+      { text: 'First detail', weight: 1.2 },
+      { text: 'Second detail', weight: null },
+      { text: 'Third detail', weight: undefined },
+      { text: 'Fourth detail', weight: 1.0 },
+    ];
+
+    // 1) weight 모드 (기본값): 인접한 동일 유효 가중치(0.6) 문장 2개는 자동 병합, 1.0은 기호 생략, 가중치 변경 지점마다 줄바꿈
+    const weightSegs = buildVlmOutputSegments(entries, settings, 'sentences', 0.6, 'weight');
+    expect(weightSegs).toHaveLength(3);
+    expect(weightSegs[0]).toMatchObject({ weight: 1.2, isOverride: true, count: 1 });
+    expect(weightSegs[1]).toMatchObject({ weight: 0.6, isOverride: false, count: 2 });
+    expect(weightSegs[2]).toMatchObject({ weight: 1.0, isOverride: true, count: 1 });
+
+    expect(buildVlmOnlyCopyText(entries, settings, 'sentences', 0.6, 'weight')).toBe(
+      '1.2::First detail. ::\n0.6::Second detail. Third detail. ::\nFourth detail.',
+    );
+
+    // 2) sentence 모드: 모든 문장이 개별 줄로 분리됨
+    expect(buildVlmOnlyCopyText(entries, settings, 'sentences', 0.6, 'sentence')).toBe(
+      '1.2::First detail. ::\n0.6::Second detail. ::\n0.6::Third detail. ::\nFourth detail.',
+    );
+
+    // 3) block 모드: 인접 동일 가중치는 병합하되 한 줄로 연결
+    expect(buildVlmOnlyCopyText(entries, settings, 'sentences', 0.6, 'block')).toBe(
+      '1.2::First detail. :: 0.6::Second detail. Third detail. :: Fourth detail.',
+    );
+
+    // 4) 구문형(phrases) + 로컬(escapeParens: true) + weight 모드: 쉼표 구분 및 로컬 () 문법 변환
+    expect(
+      buildVlmOnlyCopyText(
+        [
+          { text: 'sheer sleeves (lace)', weight: 1.2 },
+          { text: 'soft rim light' },
+        ],
+        { ...settings, escapeParens: true },
+        'phrases',
+        0.6,
+        'weight',
+      ),
+    ).toBe('(sheer sleeves \\(lace\\):1.2),\n(soft rim light:0.6),');
+
+    // 5) 카테고리 줄바꿈이 OFF이면 V5 문장도 줄바꿈 없이 한 줄로 출력된다
+    const groups = buildCopyGroups(
+      [{ name: '1girl', category: 'general' }],
+      settings,
+      new Set(),
+    );
+    expect(
+      buildCombinedCopyText(
+        groups,
+        entries,
+        { ...settings, lineBreakByCategory: false },
+        'sentences',
+        0.6,
+        'sentence',
+      ),
+    ).toBe(
+      '1girl, 1.2::First detail. :: 0.6::Second detail. Third detail. :: Fourth detail.',
+    );
   });
 });

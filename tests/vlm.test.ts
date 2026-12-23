@@ -618,4 +618,84 @@ describe('VLM 프로바이더 어댑터 및 클라이언트 캐시', () => {
     expect(gemRes.text).toContain('soft rim light on bangs');
     expect(geminiCalls).toBe(2);
   });
+
+  it('VLM 한글 동시 수신(includeKorean) 프롬프트·파서·Gemini 스키마·캐시 키 분리를 정확히 처리한다', async () => {
+    const withKo = buildVlmPrompts({
+      anchorTags: ['1girl'],
+      extractionPreset: 'character-design',
+      includeDesignProps: false,
+      style: 'sentences',
+      depth: 'standard',
+      includeKorean: true,
+    });
+    expect(withKo.includeKorean).toBe(true);
+    expect(withKo.systemPrompt).toContain('"ko":"자연스러운 한국어 번역"');
+
+    const parsed = parseVlmDetailsResponse(
+      JSON.stringify({
+        details: [
+          {
+            category: 'outfit',
+            text: 'Glossy crimson gloves with dark joint panels.',
+            ko: '어두운 관절 패널이 있는 광택 진홍색 장갑.',
+          },
+        ],
+      }),
+      { style: 'sentences' },
+    );
+    expect(parsed.items[0].ko).toBe('어두운 관절 패널이 있는 광택 진홍색 장갑.');
+
+    // Gemini 호출 시 includeKorean=true면 responseSchema에 ko 필드가 포함된다
+    const gemFetch = vi.fn<typeof fetch>(async (_u, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        generationConfig?: {
+          responseSchema?: {
+            properties?: { details?: { items?: { required?: string[] } } };
+          };
+        };
+      };
+      expect(body.generationConfig?.responseSchema?.properties?.details?.items?.required).toEqual([
+        'category',
+        'text',
+        'ko',
+      ]);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      details: [{ category: 'outfit', text: 'satin ribbon', ko: '새틴 리본' }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = new VlmClient({ fetchImpl: gemFetch });
+    const req = {
+      imageDataUrl: SAMPLE_PNG_DATA_URL,
+      anchorTags: ['1girl'],
+      extractionPreset: 'character-design' as const,
+      includeDesignProps: false,
+    };
+    const keyWithKo = client.buildCacheKey(req, mergeVlmSettings({ includeKorean: true }));
+    const keyNoKo = client.buildCacheKey(req, mergeVlmSettings({ includeKorean: false }));
+    expect(keyWithKo).not.toBe(keyNoKo);
+
+    const res = await client.enrich(
+      req,
+      mergeVlmSettings({ activeProvider: 'gemini', includeKorean: true }),
+      { gemini: 'secret-gemini-key' },
+    );
+    expect(res.items[0].ko).toBe('새틴 리본');
+  });
 });

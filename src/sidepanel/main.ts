@@ -17,15 +17,24 @@ import {
   EXTRACTION_PRESETS,
   MODEL_PRESETS,
   PREVIEW_HEIGHT_DEFAULT,
+  PROMPT_FONT_SIZE_DEFAULT,
+  PROMPT_FONT_SIZE_MAX,
+  PROMPT_FONT_SIZE_MIN,
+  PROMPT_FONT_SIZE_STEP,
   RELEASES_PAGE_URL,
   SEMANTIC_LAYOUT_SECTION_COLORS,
   SEMANTIC_LAYOUT_SECTION_LABELS,
   SEMANTIC_LAYOUT_SECTION_ORDER,
   SEMANTIC_LAYOUT_SECTION_RGB,
   STORAGE_KEYS,
+  UI_FONT_SCALE_DEFAULT,
+  UI_FONT_SCALE_MAX,
+  UI_FONT_SCALE_MIN,
+  UI_FONT_SCALE_STEP,
   VLM_WEIGHT_DEFAULT,
   VLM_WEIGHT_MAX,
   VLM_WEIGHT_MIN,
+  VLM_WEIGHT_PRESETS,
   VLM_WEIGHT_STEP,
 } from '../shared/constants';
 import type {
@@ -47,7 +56,14 @@ import {
   resolveSemanticLayoutSection,
   sortTagsBySemanticOrder,
 } from '../shared/presets';
-import { clampPreviewHeight, loadSettings, saveSettings } from '../shared/storage';
+import {
+  clampPreviewHeight,
+  clampPromptFontSize,
+  clampUiFontScale,
+  loadSettings,
+  resolvePromptFontSize,
+  saveSettings,
+} from '../shared/storage';
 import {
   checkForUpdate,
   getInstalledVersion,
@@ -59,6 +75,7 @@ import {
   buildCombinedCopyText,
   buildCopyGroups,
   buildVlmOnlyCopyText,
+  buildVlmOutputSegments,
   compareBooruAndAiTags,
   formatSingleTag,
   formatVlmDetailText,
@@ -66,9 +83,17 @@ import {
   normalizeTagName,
   normalizeVlmWeight,
   parseBlacklistInput,
+  resolveEffectiveVlmWeight,
   selectDisplayTags,
   type CopyOutputGroup,
+  type WeightedVlmEntry,
 } from '../shared/tag-format';
+import {
+  loadOnlineTagKoCache,
+  resolveCachedTagKo,
+  translateMissingTagsOnline,
+  translateVlmSentencesOnline,
+} from '../shared/tag-translate';
 import { VlmClient } from '../vlm/client';
 import { listVlmModels, testVlmConnection } from '../vlm/providers';
 import {
@@ -105,6 +130,7 @@ import {
 } from '../vlm/types';
 import type {
   BooruExtractResult,
+  DisplayLangMode,
   ExecutionBackend,
   ExtractionPresetId,
   FormatSettings,
@@ -116,6 +142,7 @@ import type {
   SemanticLayoutSectionId,
   TagCategory,
   TagItem,
+  VlmLineBreakMode,
 } from '../shared/types';
 
 type ActiveTabName = 'tags' | 'scan' | 'model';
@@ -142,6 +169,14 @@ const state = {
   vlmDraftSecrets: {} as Partial<Record<VlmProviderId, string>>,
   vlmResult: null as VlmEnrichResult | null,
   disabledVlmIds: new Set<string>(),
+  /** 개별 V5 문장 가중치 오버라이드 (미등록 ID는 vlmSettings.weight를 상속) */
+  vlmItemWeights: new Map<string, number>(),
+  /** 현재 인라인 가중치 드로어가 펼쳐진 V5 문장 ID (한 번에 1개만 열림) */
+  openVlmDrawerId: null as string | null,
+  /** 온디맨드 한글 번역 진행 중인 V5 문장 ID 집합 */
+  vlmTranslatingIds: new Set<string>(),
+  /** 비동기 온디맨드 번역 요청 시퀀스 (스테일 응답 방지) */
+  translateSeq: 0,
   isEnrichingVlm: false,
   vlmAbort: null as AbortController | null,
   vlmModelsAbort: null as AbortController | null,
@@ -201,6 +236,9 @@ function bumpTargetGen(): number {
   state.isEnrichingVlm = false;
   state.vlmResult = null;
   state.disabledVlmIds.clear();
+  state.vlmItemWeights.clear();
+  state.openVlmDrawerId = null;
+  state.vlmTranslatingIds.clear();
   return state.targetGen;
 }
 
@@ -247,6 +285,10 @@ const dom = {
   countUnion: el<HTMLSpanElement>('count-union'),
 
   thresholdCard: el<HTMLElement>('threshold-card'),
+  btnFoldThreshold: el<HTMLButtonElement>('btn-fold-threshold'),
+  iconFoldThreshold: el<HTMLSpanElement>('icon-fold-threshold'),
+  thresholdSummary: el<HTMLSpanElement>('threshold-summary'),
+  thresholdBody: el<HTMLDivElement>('threshold-body'),
   sliderGeneral: el<HTMLInputElement>('slider-general'),
   valGeneral: el<HTMLSpanElement>('val-general'),
   sliderCharacter: el<HTMLInputElement>('slider-character'),
@@ -256,18 +298,27 @@ const dom = {
   categoryFilters: el<HTMLDivElement>('category-filters'),
   btnSyntaxNai: el<HTMLButtonElement>('btn-syntax-nai'),
   btnSyntaxLocal: el<HTMLButtonElement>('btn-syntax-local'),
+  btnLangEn: el<HTMLButtonElement>('btn-lang-en'),
+  btnLangBi: el<HTMLButtonElement>('btn-lang-bi'),
+  btnLangKo: el<HTMLButtonElement>('btn-lang-ko'),
   wrapDesignProps: el<HTMLLabelElement>('wrap-design-props'),
   optDesignProps: el<HTMLInputElement>('opt-design-props'),
+  btnVlmLineBreak: el<HTMLButtonElement>('btn-vlm-linebreak'),
   wrapLineBreak: el<HTMLLabelElement>('wrap-line-break'),
   optLineBreak: el<HTMLInputElement>('opt-line-break'),
   optComma: el<HTMLInputElement>('opt-comma'),
   wrapTrailingComma: el<HTMLLabelElement>('wrap-trailing-comma'),
   optTrailingComma: el<HTMLInputElement>('opt-trailing-comma'),
   optUnderscore: el<HTMLInputElement>('opt-underscore'),
+  optOnlineTagTranslate: el<HTMLInputElement>('opt-online-tag-translate'),
   btnResetToggles: el<HTMLButtonElement>('btn-reset-toggles'),
 
   vlmDetailsCard: el<HTMLElement>('vlm-details-card'),
+  btnFoldVlm: el<HTMLButtonElement>('btn-fold-vlm'),
+  iconFoldVlm: el<HTMLSpanElement>('icon-fold-vlm'),
   vlmDetailsMeta: el<HTMLSpanElement>('vlm-details-meta'),
+  vlmDetailsBody: el<HTMLDivElement>('vlm-details-body'),
+  btnVlmResetOverrides: el<HTMLButtonElement>('btn-vlm-reset-overrides'),
   btnVlmToggleAll: el<HTMLButtonElement>('btn-vlm-toggle-all'),
   btnVlmCopyOnly: el<HTMLButtonElement>('btn-vlm-copy-only'),
   btnVlmRegenerate: el<HTMLButtonElement>('btn-vlm-regenerate'),
@@ -279,7 +330,13 @@ const dom = {
   vlmStaleHint: el<HTMLDivElement>('vlm-stale-hint'),
   vlmChipList: el<HTMLDivElement>('vlm-chip-list'),
 
+  tagSectionCard: el<HTMLElement>('tag-section-card'),
+  btnFoldTags: el<HTMLButtonElement>('btn-fold-tags'),
+  iconFoldTags: el<HTMLSpanElement>('icon-fold-tags'),
+  tagSectionCount: el<HTMLSpanElement>('tag-section-count'),
+  tagLangHint: el<HTMLSpanElement>('tag-lang-hint'),
   tagGroups: el<HTMLElement>('tag-groups'),
+  hoverCompareBar: el<HTMLDivElement>('hover-compare-bar'),
   copyBoxCard: el<HTMLElement>('copy-box-card'),
   copyPreview: el<HTMLDivElement>('copy-preview'),
   copyResizeHandle: el<HTMLDivElement>('copy-resize-handle'),
@@ -313,6 +370,15 @@ const dom = {
   btnSaveBlacklist: el<HTMLButtonElement>('btn-save-blacklist'),
   blacklistCount: el<HTMLSpanElement>('blacklist-count'),
 
+  uiFontScaleMeta: el<HTMLSpanElement>('ui-font-scale-meta'),
+  btnUiFontDec: el<HTMLButtonElement>('btn-ui-font-dec'),
+  btnUiFontReset: el<HTMLButtonElement>('btn-ui-font-reset'),
+  btnUiFontInc: el<HTMLButtonElement>('btn-ui-font-inc'),
+  promptFontSizeMeta: el<HTMLSpanElement>('prompt-font-size-meta'),
+  btnPromptFontDec: el<HTMLButtonElement>('btn-prompt-font-dec'),
+  btnPromptFontReset: el<HTMLButtonElement>('btn-prompt-font-reset'),
+  btnPromptFontInc: el<HTMLButtonElement>('btn-prompt-font-inc'),
+
   vlmSettingsCard: el<HTMLElement>('vlm-settings-card'),
   vlmConfigPill: el<HTMLSpanElement>('vlm-config-pill'),
   selectVlmProvider: el<HTMLSelectElement>('select-vlm-provider'),
@@ -339,6 +405,7 @@ const dom = {
   valVlmWeightSetting: el<HTMLSpanElement>('val-vlm-weight-setting'),
   btnVlmWeightSettingReset: el<HTMLButtonElement>('btn-vlm-weight-setting-reset'),
   vlmWeightSyntaxHint: el<HTMLSpanElement>('vlm-weight-syntax-hint'),
+  optVlmIncludeKo: el<HTMLInputElement>('opt-vlm-include-ko'),
   textareaVlmCustom: el<HTMLTextAreaElement>('textarea-vlm-custom'),
   vlmFallbackHint: el<HTMLParagraphElement>('vlm-fallback-hint'),
 
@@ -391,6 +458,70 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const HOVER_BAR_DEFAULT_TEXT = '태그나 문장에 마우스를 올리면 영문↔한글 대조가 표시됩니다.';
+
+const VLM_LINE_BREAK_LABELS: Record<VlmLineBreakMode, string> = {
+  weight: '↵ 문장: 가중치별',
+  sentence: '↵ 문장: 줄마다',
+  block: '↵ 문장: 붙임',
+};
+
+const VLM_LINE_BREAK_ORDER: readonly VlmLineBreakMode[] = ['weight', 'sentence', 'block'] as const;
+
+function setHoverCompareText(text: string | null): void {
+  if (!text) {
+    dom.hoverCompareBar.textContent = HOVER_BAR_DEFAULT_TEXT;
+    dom.hoverCompareBar.classList.remove('has-value');
+    return;
+  }
+  dom.hoverCompareBar.textContent = text;
+  dom.hoverCompareBar.classList.add('has-value');
+}
+
+function syncHoverCompareVisibility(): void {
+  const hasContent =
+    getActiveTagList().length > 0 || Boolean(state.vlmResult && state.vlmResult.items.length > 0);
+  const visible = state.activeTab === 'tags' && hasContent;
+  dom.hoverCompareBar.classList.toggle('is-hidden', !visible);
+}
+
+function syncFoldUi(): void {
+  const fold = state.settings.uiFold;
+
+  dom.thresholdBody.classList.toggle('is-hidden', fold.threshold);
+  dom.iconFoldThreshold.textContent = fold.threshold ? '▸' : '▾';
+  dom.btnFoldThreshold.setAttribute('aria-expanded', String(!fold.threshold));
+  dom.thresholdSummary.textContent = `General ${state.settings.generalThreshold.toFixed(2)} · Character ${state.settings.characterThreshold.toFixed(2)}`;
+
+  dom.vlmDetailsBody.classList.toggle('is-hidden', fold.vlm);
+  dom.iconFoldVlm.textContent = fold.vlm ? '▸' : '▾';
+  dom.btnFoldVlm.setAttribute('aria-expanded', String(!fold.vlm));
+
+  dom.tagGroups.classList.toggle('is-hidden', fold.tags);
+  dom.iconFoldTags.textContent = fold.tags ? '▸' : '▾';
+  dom.btnFoldTags.setAttribute('aria-expanded', String(!fold.tags));
+}
+
+function syncLangUi(): void {
+  const mode = state.settings.displayLangMode;
+  dom.btnLangEn.classList.toggle('is-active', mode === 'en');
+  dom.btnLangBi.classList.toggle('is-active', mode === 'bi');
+  dom.btnLangKo.classList.toggle('is-active', mode === 'ko');
+  dom.tagLangHint.textContent =
+    mode === 'en'
+      ? '호버: 한글 뜻'
+      : mode === 'bi'
+        ? '한·영 병기'
+        : '호버: 영문 원문';
+}
+
+function syncVlmLineBreakUi(): void {
+  const hasVlm = Boolean(state.vlmResult && state.vlmResult.items.length > 0);
+  const showBtn = hasVlm && state.settings.lineBreakByCategory;
+  dom.btnVlmLineBreak.classList.toggle('is-hidden', !showBtn);
+  dom.btnVlmLineBreak.textContent = VLM_LINE_BREAK_LABELS[state.settings.vlmLineBreakMode];
+}
+
 function switchTab(tab: ActiveTabName): void {
   state.activeTab = tab;
   for (const btn of dom.navTabs) {
@@ -401,6 +532,7 @@ function switchTab(tab: ActiveTabName): void {
   (Object.keys(dom.panels) as ActiveTabName[]).forEach((name) => {
     dom.panels[name].classList.toggle('is-active', name === tab);
   });
+  syncHoverCompareVisibility();
 }
 
 function getCurrentPreset() {
@@ -532,6 +664,8 @@ function syncPresetControlsUi(): void {
   dom.wrapLineBreak.classList.toggle('is-checked', state.settings.lineBreakByCategory);
   dom.btnSyntaxNai.classList.toggle('is-active', !state.settings.escapeParens);
   dom.btnSyntaxLocal.classList.toggle('is-active', state.settings.escapeParens);
+  syncLangUi();
+  syncVlmLineBreakUi();
   syncVlmWeightUi();
 }
 
@@ -747,9 +881,31 @@ function createTagChipElement(
         ? '예외 포함됨 · 클릭하면 다시 프리셋 제외 목록으로 되돌림'
         : '클릭: 복사 포함/제외 토글';
 
+  const formattedEn = formatSingleTag(tag.name, state.settings);
+  const koText = resolveCachedTagKo(tag.name, tag.category);
+  const langMode = state.settings.displayLangMode;
+
+  if (koText && koText.toLowerCase() !== formattedEn.toLowerCase()) {
+    chip.dataset.hoverHint =
+      langMode === 'ko' ? `${koText} ↔ ${formattedEn}` : `${formattedEn} ↔ ${koText}`;
+  } else {
+    chip.dataset.hoverHint = formattedEn;
+  }
+
   const nameSpan = document.createElement('span');
-  nameSpan.textContent = formatSingleTag(tag.name, state.settings);
+  if (langMode === 'ko' && koText) {
+    nameSpan.textContent = koText;
+  } else {
+    nameSpan.textContent = formattedEn;
+  }
   chip.appendChild(nameSpan);
+
+  if (langMode === 'bi' && koText && koText.toLowerCase() !== formattedEn.toLowerCase()) {
+    const koSpan = document.createElement('span');
+    koSpan.className = 'tag-ko-sub';
+    koSpan.textContent = koText;
+    chip.appendChild(koSpan);
+  }
 
   if (opts.isCompareMode && tag.source) {
     const origin = document.createElement('span');
@@ -811,15 +967,108 @@ function createTagChipElement(
   return chip;
 }
 
-function getEnabledVlmDetailTexts(): string[] {
+function getEnabledWeightedVlmEntries(): WeightedVlmEntry[] {
   if (!state.vlmResult) return [];
   return state.vlmResult.items
     .filter((item) => !state.disabledVlmIds.has(item.id))
-    .map((item) => item.text);
+    .map((item) => ({
+      text: item.text,
+      weight: state.vlmItemWeights.has(item.id) ? state.vlmItemWeights.get(item.id)! : null,
+    }));
+}
+
+function countVlmWeightOverrides(): number {
+  if (!state.vlmResult) return 0;
+  const globalW = normalizeVlmWeight(state.vlmSettings.weight);
+  let count = 0;
+  for (const item of state.vlmResult.items) {
+    const raw = state.vlmItemWeights.get(item.id);
+    if (raw !== undefined && normalizeVlmWeight(raw) !== globalW) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function setVlmItemWeight(itemId: string, nextRaw: number | null): void {
+  const globalW = normalizeVlmWeight(state.vlmSettings.weight);
+  if (nextRaw === null) {
+    state.vlmItemWeights.delete(itemId);
+    return;
+  }
+  const normalized = normalizeVlmWeight(nextRaw);
+  if (normalized === globalW) {
+    state.vlmItemWeights.delete(itemId);
+  } else {
+    state.vlmItemWeights.set(itemId, normalized);
+  }
 }
 
 function getEffectiveVlmStyle(): VlmStyle {
   return state.vlmResult?.style ?? state.vlmSettings.style;
+}
+
+/** 현재 언어 모드가 한·영 또는 한글일 때 미번역 단부루 태그·V5 문장을 비차단으로 온디맨드 번역한다. */
+async function ensureMissingTranslations(): Promise<void> {
+  if (state.settings.displayLangMode === 'en') return;
+
+  const genAtStart = state.targetGen;
+  const seq = ++state.translateSeq;
+  let updated = false;
+
+  // 1) V5 문장 중 ko가 없는 항목 온디맨드 번역
+  const vlmItems = state.vlmResult?.items ?? [];
+  const missingVlm = vlmItems.filter(
+    (it) => !it.ko && !state.vlmTranslatingIds.has(it.id),
+  );
+  if (missingVlm.length > 0) {
+    for (const it of missingVlm) state.vlmTranslatingIds.add(it.id);
+    renderVlmDetailsCard();
+    try {
+      const translatedMap = await translateVlmSentencesOnline(missingVlm.map((it) => it.text));
+      if (genAtStart !== state.targetGen) return;
+      for (const it of missingVlm) {
+        const ko = translatedMap.get(it.text.trim());
+        if (ko) {
+          it.ko = ko;
+          updated = true;
+        }
+      }
+    } finally {
+      for (const it of missingVlm) state.vlmTranslatingIds.delete(it.id);
+    }
+  }
+
+  // 2) 오프라인 사전에 없는 일반/메타 태그 선택적 온라인 번역 (설정 ON 시)
+  if (state.settings.enableOnlineTagTranslate) {
+    const activeTags = getActiveTagList();
+    if (activeTags.length > 0) {
+      const newly = await translateMissingTagsOnline(activeTags);
+      if (genAtStart !== state.targetGen) return;
+      if (Object.keys(newly).length > 0) {
+        updated = true;
+      }
+    }
+  }
+
+  if (genAtStart === state.targetGen && (updated || seq === state.translateSeq)) {
+    renderTagsAndFooter();
+  }
+}
+
+/** 복사 프롬프트 미리보기·카운트만 빠르게 갱신 (개별 가중치 슬라이더 드래그 중 포인터 유지용) */
+function updateCopyPreviewOnly(): void {
+  const activeTags = getActiveTagList();
+  const packAvailable =
+    state.tagPackAvailable === true ||
+    (state.tagPackAvailable === null && Object.keys(state.classifications).length > 0);
+  const copyGroups = buildCopyGroups(activeTags, state.settings, state.disabledTags, {
+    classifications: packAvailable ? state.classifications : undefined,
+    packAvailable,
+    includedNames: state.includedOverrides,
+  });
+  const enabledVlmEntries = getEnabledWeightedVlmEntries();
+  renderCopyPreview(copyGroups, enabledVlmEntries, getEffectiveVlmStyle(), '복사할 태그가 없습니다.');
 }
 
 function renderVlmDetailsCard(): void {
@@ -827,12 +1076,15 @@ function renderVlmDetailsCard(): void {
   if (!result || result.items.length === 0) {
     dom.vlmDetailsCard.classList.add('is-hidden');
     dom.vlmChipList.replaceChildren();
+    syncVlmLineBreakUi();
     return;
   }
 
   dom.vlmDetailsCard.classList.remove('is-hidden');
+  syncVlmLineBreakUi();
   const meta = VLM_PROVIDER_METAS[result.provider];
   const enabledCount = result.items.filter((it) => !state.disabledVlmIds.has(it.id)).length;
+  const overrideCount = countVlmWeightOverrides();
   const timingLabel = result.fromCache
     ? '캐시'
     : result.elapsedMs >= 1000
@@ -842,9 +1094,11 @@ function renderVlmDetailsCard(): void {
     `${meta.shortLabel} · ${timingLabel}`,
     `${enabledCount}/${result.items.length}개`,
   ];
+  if (overrideCount > 0) parts.push(`개별 ${overrideCount}`);
   if (result.fallbackParsed) parts.push('폴백 파싱');
   dom.vlmDetailsMeta.textContent = parts.join(' · ');
 
+  dom.btnVlmResetOverrides.classList.toggle('is-hidden', overrideCount === 0);
   dom.btnVlmToggleAll.textContent = enabledCount > 0 ? '전체 끄기' : '전체 켜기';
   dom.btnVlmCopyOnly.disabled = enabledCount === 0;
   dom.btnVlmRegenerate.disabled = state.isEnrichingVlm;
@@ -857,27 +1111,73 @@ function renderVlmDetailsCard(): void {
     dom.vlmStaleHint.textContent = '';
   }
 
+  const globalW = normalizeVlmWeight(state.vlmSettings.weight);
+  const langMode = state.settings.displayLangMode;
+
   dom.vlmChipList.replaceChildren();
   for (const item of result.items) {
     const disabled = state.disabledVlmIds.has(item.id);
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = `vlm-chip${disabled ? ' is-disabled' : ''}`;
-    chip.style.setProperty('--chip-rgb', VLM_DETAIL_CATEGORY_RGB[item.category]);
-    chip.title = disabled
+    const resolved = resolveEffectiveVlmWeight(state.vlmItemWeights.get(item.id), globalW);
+    const isBoost = resolved.isOverride && resolved.weight > globalW;
+    const isOpen = state.openVlmDrawerId === item.id;
+    const enFormatted = formatVlmDetailText(item.text, state.settings, result.style);
+    const koText = item.ko?.trim() || '';
+    const isTranslating = state.vlmTranslatingIds.has(item.id);
+
+    const row = document.createElement('div');
+    const rowClasses = ['vlm-row'];
+    if (disabled) rowClasses.push('is-disabled');
+    else if (isBoost) rowClasses.push('is-boost');
+    else if (resolved.isOverride) rowClasses.push('is-override');
+    row.className = rowClasses.join(' ');
+    row.style.setProperty('--chip-rgb', VLM_DETAIL_CATEGORY_RGB[item.category]);
+
+    const mainLine = document.createElement('div');
+    mainLine.className = 'vlm-row-main';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'vlm-chip-toggle';
+    toggleBtn.title = disabled
       ? '클릭: 복사 프롬프트에 다시 포함'
       : '클릭: 복사 프롬프트에서 제외';
+    if (koText) {
+      toggleBtn.dataset.hoverHint =
+        langMode === 'ko' ? `EN: ${enFormatted}` : `한글: ${koText}`;
+    } else {
+      toggleBtn.dataset.hoverHint = enFormatted;
+    }
 
     const cat = document.createElement('span');
     cat.className = 'vlm-chip-cat';
     cat.textContent = VLM_DETAIL_CATEGORY_LABELS[item.category];
 
-    const txt = document.createElement('span');
-    txt.className = 'vlm-chip-text';
-    txt.textContent = formatVlmDetailText(item.text, state.settings, result.style);
+    const textWrap = document.createElement('span');
+    textWrap.className = 'vlm-chip-text-wrap';
 
-    chip.append(cat, txt);
-    chip.addEventListener('click', () => {
+    const mainTxt = document.createElement('span');
+    mainTxt.className = 'vlm-chip-text-main';
+    if (langMode === 'ko') {
+      mainTxt.textContent = koText || (isTranslating ? `${enFormatted} (번역 중…)` : enFormatted);
+    } else {
+      mainTxt.textContent = enFormatted;
+    }
+    textWrap.appendChild(mainTxt);
+
+    if (langMode === 'bi') {
+      const subKo = document.createElement('span');
+      subKo.className = 'vlm-chip-text-ko';
+      if (koText) {
+        subKo.textContent = koText;
+        textWrap.appendChild(subKo);
+      } else if (isTranslating) {
+        subKo.textContent = '한글 번역 중…';
+        textWrap.appendChild(subKo);
+      }
+    }
+
+    toggleBtn.append(cat, textWrap);
+    toggleBtn.addEventListener('click', () => {
       if (state.disabledVlmIds.has(item.id)) {
         state.disabledVlmIds.delete(item.id);
       } else {
@@ -885,21 +1185,132 @@ function renderVlmDetailsCard(): void {
       }
       renderTagsAndFooter();
     });
-    dom.vlmChipList.appendChild(chip);
+
+    // 우측 개별 가중치 알약 버튼 (클릭 시 인라인 드로어 열기/닫기)
+    const weightPill = document.createElement('button');
+    weightPill.type = 'button';
+    const pillClasses = ['vlm-weight-pill'];
+    if (isBoost) pillClasses.push('is-boost');
+    else if (resolved.isOverride) pillClasses.push('is-override');
+    weightPill.className = pillClasses.join(' ');
+    weightPill.title = '클릭: 이 문장의 개별 가중치 조절 드로어 열기/닫기';
+    weightPill.setAttribute('aria-expanded', String(isOpen));
+
+    const pillValSpan = document.createElement('span');
+    pillValSpan.textContent = `${resolved.isOverride ? '★' : ''}${formatVlmWeightValue(resolved.weight)}`;
+    const pillArrow = document.createElement('span');
+    pillArrow.className = 'vlm-weight-pill-arrow';
+    pillArrow.textContent = isOpen ? '▴' : '▾';
+    weightPill.append(pillValSpan, pillArrow);
+
+    weightPill.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      state.openVlmDrawerId = state.openVlmDrawerId === item.id ? null : item.id;
+      renderVlmDetailsCard();
+    });
+
+    mainLine.append(toggleBtn, weightPill);
+    row.appendChild(mainLine);
+
+    if (isOpen) {
+      const drawer = document.createElement('div');
+      drawer.className = 'vlm-weight-drawer';
+
+      const sliderRow = document.createElement('div');
+      sliderRow.className = 'vlm-drawer-slider-row';
+
+      const dLabel = document.createElement('span');
+      dLabel.className = 'vlm-drawer-label';
+      dLabel.textContent = '개별 가중치';
+
+      const dSlider = document.createElement('input');
+      dSlider.type = 'range';
+      dSlider.min = String(VLM_WEIGHT_MIN);
+      dSlider.max = String(VLM_WEIGHT_MAX);
+      dSlider.step = String(VLM_WEIGHT_STEP);
+      dSlider.value = formatVlmWeightValue(resolved.weight);
+      dSlider.setAttribute('aria-label', '개별 문장 가중치');
+
+      const dVal = document.createElement('span');
+      dVal.className = `vlm-weight-val${resolved.isOverride ? ' is-weighted' : ''}`;
+      dVal.textContent = formatVlmWeightValue(resolved.weight);
+
+      dSlider.addEventListener('input', () => {
+        const nextVal = normalizeVlmWeight(Number.parseFloat(dSlider.value));
+        setVlmItemWeight(item.id, nextVal);
+        const now = resolveEffectiveVlmWeight(state.vlmItemWeights.get(item.id), globalW);
+        const formatted = formatVlmWeightValue(now.weight);
+        dVal.textContent = formatted;
+        dVal.classList.toggle('is-weighted', now.isOverride);
+        pillValSpan.textContent = `${now.isOverride ? '★' : ''}${formatted}`;
+        const boostNow = now.isOverride && now.weight > globalW;
+        weightPill.classList.toggle('is-boost', boostNow);
+        weightPill.classList.toggle('is-override', now.isOverride && !boostNow);
+        row.classList.toggle('is-boost', !disabled && boostNow);
+        row.classList.toggle('is-override', !disabled && now.isOverride && !boostNow);
+        updateCopyPreviewOnly();
+      });
+      dSlider.addEventListener('change', () => {
+        renderTagsAndFooter();
+      });
+
+      sliderRow.append(dLabel, dSlider, dVal);
+
+      const presetsRow = document.createElement('div');
+      presetsRow.className = 'vlm-drawer-presets-row';
+
+      const presetsWrap = document.createElement('div');
+      presetsWrap.className = 'vlm-drawer-presets';
+      for (const presetW of VLM_WEIGHT_PRESETS) {
+        const pBtn = document.createElement('button');
+        pBtn.type = 'button';
+        pBtn.className = `vlm-preset-chip${resolved.weight === presetW ? ' is-active' : ''}`;
+        pBtn.textContent = formatVlmWeightValue(presetW);
+        pBtn.addEventListener('click', () => {
+          setVlmItemWeight(item.id, presetW);
+          renderTagsAndFooter();
+        });
+        presetsWrap.appendChild(pBtn);
+      }
+
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'vlm-reset-btn';
+      resetBtn.textContent = `전체값(${formatVlmWeightValue(globalW)}) 따름`;
+      resetBtn.disabled = !resolved.isOverride;
+      resetBtn.addEventListener('click', () => {
+        setVlmItemWeight(item.id, null);
+        renderTagsAndFooter();
+      });
+
+      presetsRow.append(presetsWrap, resetBtn);
+      drawer.append(sliderRow, presetsRow);
+      row.appendChild(drawer);
+    }
+
+    dom.vlmChipList.appendChild(row);
   }
 }
 
 function renderCopyPreview(
   groups: readonly CopyOutputGroup[],
-  vlmTexts: readonly string[],
+  vlmEntries: readonly WeightedVlmEntry[],
   vlmStyle: VlmStyle,
   placeholderText: string,
 ): void {
   dom.copyPreview.replaceChildren();
-  const formattedVlm = vlmTexts
-    .map((t) => formatVlmDetailText(t, state.settings, vlmStyle))
-    .filter(Boolean);
-  const hasVlm = formattedVlm.length > 0;
+  const effectiveLineBreak: VlmLineBreakMode = state.settings.lineBreakByCategory
+    ? state.settings.vlmLineBreakMode
+    : 'block';
+  const vlmWeight = normalizeVlmWeight(state.vlmSettings.weight);
+  const vlmSegments = buildVlmOutputSegments(
+    vlmEntries,
+    state.settings,
+    vlmStyle,
+    vlmWeight,
+    effectiveLineBreak,
+  );
+  const hasVlm = vlmSegments.length > 0;
 
   if (groups.length === 0 && !hasVlm) {
     const empty = document.createElement('span');
@@ -910,16 +1321,25 @@ function renderCopyPreview(
   }
 
   const isComma = state.settings.separator === 'comma';
+  const isPhrases = vlmStyle === 'phrases';
   const tagJoiner = isComma ? ', ' : ' ';
   const trailing = isComma && state.settings.trailingComma ? ',' : '';
-  const vlmWeight = normalizeVlmWeight(state.vlmSettings.weight);
-  const vlmBlockText = hasVlm
-    ? buildVlmOnlyCopyText(vlmTexts, state.settings, vlmStyle, vlmWeight)
-    : '';
-  const vlmSegTitle =
-    vlmWeight !== VLM_WEIGHT_DEFAULT
-      ? `V5 자연어 보강 (${formattedVlm.length}개 · 가중치 ${formatVlmWeightValue(vlmWeight)})`
-      : `V5 자연어 보강 (${formattedVlm.length}개)`;
+
+  const makeVlmSegSpan = (
+    seg: ReturnType<typeof buildVlmOutputSegments>[number],
+    suffix: string,
+  ): HTMLSpanElement => {
+    const span = document.createElement('span');
+    span.className = seg.isOverride ? 'preview-seg preview-seg-override' : 'preview-seg';
+    span.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
+    span.title = seg.isOverride
+      ? `V5 개별 가중치 ${formatVlmWeightValue(seg.weight)} (${seg.count}개)`
+      : seg.weight !== VLM_WEIGHT_DEFAULT
+        ? `V5 자연어 보강 (${seg.count}개 · 가중치 ${formatVlmWeightValue(seg.weight)})`
+        : `V5 자연어 보강 (${seg.count}개)`;
+    span.textContent = `${seg.text}${suffix}`;
+    return span;
+  };
 
   if (state.settings.lineBreakByCategory) {
     groups.forEach((group, idx) => {
@@ -939,15 +1359,32 @@ function renderCopyPreview(
     });
 
     if (hasVlm) {
-      const row = document.createElement('div');
-      row.className = 'preview-row';
-      const seg = document.createElement('span');
-      seg.className = 'preview-seg';
-      seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
-      seg.title = vlmSegTitle;
-      seg.textContent = vlmBlockText;
-      row.appendChild(seg);
-      dom.copyPreview.appendChild(row);
+      if (effectiveLineBreak === 'block') {
+        const row = document.createElement('div');
+        row.className = 'preview-row';
+        const segJoiner = isPhrases && isComma ? ', ' : ' ';
+        vlmSegments.forEach((seg, idx) => {
+          const isLast = idx === vlmSegments.length - 1;
+          const suffix = isLast ? (isPhrases ? trailing : '') : '';
+          row.appendChild(makeVlmSegSpan(seg, suffix));
+          if (!isLast) {
+            const sep = document.createElement('span');
+            sep.className = 'preview-sep';
+            sep.textContent = segJoiner;
+            row.appendChild(sep);
+          }
+        });
+        dom.copyPreview.appendChild(row);
+      } else {
+        vlmSegments.forEach((seg, idx) => {
+          const isLast = idx === vlmSegments.length - 1;
+          const suffix = isPhrases && isComma ? (isLast ? trailing : ',') : '';
+          const row = document.createElement('div');
+          row.className = 'preview-row';
+          row.appendChild(makeVlmSegSpan(seg, suffix));
+          dom.copyPreview.appendChild(row);
+        });
+      }
     }
     return;
   }
@@ -975,12 +1412,18 @@ function renderCopyPreview(
   });
 
   if (hasVlm) {
-    const seg = document.createElement('span');
-    seg.className = 'preview-seg';
-    seg.style.setProperty('--grp-rgb', VLM_PREVIEW_RGB);
-    seg.title = vlmSegTitle;
-    seg.textContent = vlmBlockText;
-    wrap.appendChild(seg);
+    const segJoiner = isPhrases && isComma ? ', ' : ' ';
+    vlmSegments.forEach((seg, idx) => {
+      const isLast = idx === vlmSegments.length - 1;
+      const suffix = isLast ? (isPhrases ? trailing : '') : '';
+      wrap.appendChild(makeVlmSegSpan(seg, suffix));
+      if (!isLast) {
+        const sep = document.createElement('span');
+        sep.className = 'preview-sep';
+        sep.textContent = segJoiner;
+        wrap.appendChild(sep);
+      }
+    });
   }
 
   dom.copyPreview.appendChild(wrap);
@@ -1205,19 +1648,26 @@ function renderTagsAndFooter(): void {
   };
   const copyGroups = buildCopyGroups(activeTags, state.settings, state.disabledTags, filterOpts);
   const totalSelected = copyGroups.reduce((sum, g) => sum + g.tags.length, 0);
-  const enabledVlmTexts = getEnabledVlmDetailTexts();
+  const enabledVlmEntries = getEnabledWeightedVlmEntries();
   const vlmStyle = getEffectiveVlmStyle();
 
-  if (totalSelected > 0 && enabledVlmTexts.length > 0) {
-    dom.copyCount.textContent = `${totalSelected}개 + V5 ${enabledVlmTexts.length}개`;
-  } else if (enabledVlmTexts.length > 0) {
-    dom.copyCount.textContent = `V5 ${enabledVlmTexts.length}개 선택`;
+  dom.tagSectionCount.textContent =
+    activeTags.length > 0 ? `(${totalSelected}/${activeTags.length})` : '';
+  syncFoldUi();
+  syncLangUi();
+  syncVlmLineBreakUi();
+  syncHoverCompareVisibility();
+
+  if (totalSelected > 0 && enabledVlmEntries.length > 0) {
+    dom.copyCount.textContent = `${totalSelected}개 + V5 ${enabledVlmEntries.length}개`;
+  } else if (enabledVlmEntries.length > 0) {
+    dom.copyCount.textContent = `V5 ${enabledVlmEntries.length}개 선택`;
   } else {
     dom.copyCount.textContent = `${totalSelected}개 선택`;
   }
 
-  renderCopyPreview(copyGroups, enabledVlmTexts, vlmStyle, '복사할 태그가 없습니다.');
-  const hasAnything = totalSelected > 0 || enabledVlmTexts.length > 0;
+  renderCopyPreview(copyGroups, enabledVlmEntries, vlmStyle, '복사할 태그가 없습니다.');
+  const hasAnything = totalSelected > 0 || enabledVlmEntries.length > 0;
   dom.copyBoxCard.classList.toggle('has-tags', hasAnything);
   dom.btnCopy.disabled = !hasAnything;
 }
@@ -1225,6 +1675,42 @@ function renderTagsAndFooter(): void {
 function applyPreviewHeight(heightPx: number): void {
   const clamped = clampPreviewHeight(heightPx);
   dom.copyPreview.style.height = `${clamped}px`;
+}
+
+function formatPromptFontPx(px: number): string {
+  return Number.isInteger(px) ? `${px}px` : `${px.toFixed(1)}px`;
+}
+
+function describeUiFontScale(scalePct: number): string {
+  if (scalePct < 95) return `작게 (${scalePct}%)`;
+  if (scalePct === UI_FONT_SCALE_DEFAULT) return `표준 (${scalePct}%)`;
+  if (scalePct <= 110) return `크게 (${scalePct}%)`;
+  return `아주 크게 (${scalePct}%)`;
+}
+
+function applyTypographySettings(): void {
+  const scalePct = clampUiFontScale(state.settings.uiFontScale);
+  const customPromptSize = clampPromptFontSize(state.settings.promptFontSize);
+  const effectivePromptSize = resolvePromptFontSize(scalePct, customPromptSize);
+  const isLinked = customPromptSize === null;
+
+  document.documentElement.style.setProperty('--ui-font-scale', (scalePct / 100).toFixed(2));
+  document.documentElement.style.setProperty('--prompt-size', `${effectivePromptSize}px`);
+
+  dom.uiFontScaleMeta.textContent = describeUiFontScale(scalePct);
+  dom.btnUiFontReset.textContent = `${scalePct}%`;
+  dom.btnUiFontReset.classList.toggle('is-custom', scalePct !== UI_FONT_SCALE_DEFAULT);
+  dom.btnUiFontDec.disabled = scalePct <= UI_FONT_SCALE_MIN;
+  dom.btnUiFontInc.disabled = scalePct >= UI_FONT_SCALE_MAX;
+
+  dom.promptFontSizeMeta.textContent = isLinked
+    ? 'Pretendard 400 · 줄간격 1.42 · UI 연동'
+    : 'Pretendard 400 · 줄간격 1.42 · 개별 설정';
+  const sizeLabel = formatPromptFontPx(effectivePromptSize);
+  dom.btnPromptFontReset.textContent = isLinked ? `${sizeLabel} (연동)` : `${sizeLabel} · 연동 복원`;
+  dom.btnPromptFontReset.classList.toggle('is-custom', !isLinked);
+  dom.btnPromptFontDec.disabled = effectivePromptSize <= PROMPT_FONT_SIZE_MIN;
+  dom.btnPromptFontInc.disabled = effectivePromptSize >= PROMPT_FONT_SIZE_MAX;
 }
 
 function syncSettingsControls(): void {
@@ -1238,15 +1724,18 @@ function syncSettingsControls(): void {
   dom.optTrailingComma.disabled = !isComma;
   dom.wrapTrailingComma.classList.toggle('is-disabled', !isComma);
   dom.optUnderscore.checked = state.settings.replaceUnderscores;
+  dom.optOnlineTagTranslate.checked = state.settings.enableOnlineTagTranslate;
   dom.optPageQuickCopy.checked = state.settings.showPageQuickCopy;
   dom.optGelbooruSearchBar.checked = state.settings.showGelbooruSearchBar;
   dom.selectContextMenuMode.value = state.settings.imageContextMenuMode;
   applyPreviewHeight(state.settings.previewHeight);
+  applyTypographySettings();
   dom.selectBackend.value = state.settings.preferredBackend;
   dom.selectCustomPreprocess.value = state.settings.customPreprocess;
   syncBlacklistUi();
   renderCategoryFilterBar();
   syncPresetControlsUi();
+  syncFoldUi();
 }
 
 function syncBlacklistUi(): void {
@@ -1391,6 +1880,7 @@ function syncVlmSettingsUi(): void {
   dom.selectVlmDepth.value = state.vlmSettings.depth;
   dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
   dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
+  dom.optVlmIncludeKo.checked = state.vlmSettings.includeKorean;
   syncVlmWeightUi();
   dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
   updateVlmStatusPillsAndHints();
@@ -1495,9 +1985,14 @@ async function runVlmEnrichOnCurrentTarget(opts?: {
 
     state.vlmResult = result;
     state.disabledVlmIds.clear();
+    state.vlmItemWeights.clear();
+    state.openVlmDrawerId = null;
     showBanner(null);
     const cacheHint = result.fromCache ? '캐시 복원' : `${result.elapsedMs}ms`;
     showToast(`V5 보강 완료 (${result.items.length}개 · ${meta.shortLabel} · ${cacheHint})`);
+    if (state.settings.displayLangMode !== 'en') {
+      void ensureMissingTranslations();
+    }
   } catch (err) {
     if (genAtStart !== state.targetGen) return;
     if (err instanceof VlmError && err.code === 'aborted') {
@@ -1798,6 +2293,9 @@ async function runAiOnCurrentTarget(): Promise<void> {
     renderTargetCard();
     renderTagsAndFooter();
     void ensureActiveTagsClassified();
+    if (state.settings.displayLangMode !== 'en') {
+      void ensureMissingTranslations();
+    }
     if (shouldReRun) {
       void runAiOnCurrentTarget();
     }
@@ -1915,6 +2413,9 @@ async function inspectCurrentTab(): Promise<void> {
       renderTargetCard();
       renderTagsAndFooter();
       void ensureActiveTagsClassified();
+      if (state.settings.displayLangMode !== 'en') {
+        void ensureMissingTranslations();
+      }
     } else {
       dom.statusSubtitle.textContent = shortHost
         ? `현재 탭: ${shortHost} (우클릭 또는 스캔)`
@@ -2135,16 +2636,19 @@ function loadDemoPreviewIfRequested(): boolean {
         id: 'demo-vlm-1',
         category: 'outfit',
         text: 'crisp pleated navy skirt with faint stitched hem creases and matte cotton sheen',
+        ko: '잔잔한 밑단 스티치 주름과 매트한 코튼 광택이 도는 단정한 네이비 주름치마',
       },
       {
         id: 'demo-vlm-2',
         category: 'appearance',
         text: 'fine stray hair strands catching soft cyan rim light along the cheeks',
+        ko: '뺨을 따라 은은한 시안 림 라이트를 받는 가느다란 잔머리 가닥들',
       },
       {
         id: 'demo-vlm-3',
         category: 'outfit',
         text: 'semi-sheer satin hair ribbon tied slightly off-center with trailing ends',
+        ko: '살짝 비대칭으로 묶여 끝단이 자연스럽게 늘어지는 반투명 새틴 머리 리본',
       },
     ];
     state.vlmResult = {
@@ -2162,6 +2666,14 @@ function loadDemoPreviewIfRequested(): boolean {
   if (params.has('weight')) {
     state.vlmSettings.weight = normalizeVlmWeight(params.get('weight'));
     syncVlmWeightUi();
+  }
+  const demoLang = params.get('lang');
+  if (demoLang === 'en' || demoLang === 'bi' || demoLang === 'ko') {
+    state.settings.displayLangMode = demoLang;
+  }
+  if (params.get('drawer') === '1' && state.vlmResult?.items[0]) {
+    state.vlmItemWeights.set(state.vlmResult.items[0].id, 1.2);
+    state.openVlmDrawerId = state.vlmResult.items[0].id;
   }
   if (params.get('tab') === 'model') {
     switchTab('model');
@@ -2235,6 +2747,12 @@ function bindEvents(): void {
   dom.btnRunAi.addEventListener('click', () => void runAiOnCurrentTarget());
   dom.btnRunVlm.addEventListener('click', () => void runVlmEnrichOnCurrentTarget());
 
+  dom.btnVlmResetOverrides.addEventListener('click', () => {
+    state.vlmItemWeights.clear();
+    renderTagsAndFooter();
+    showToast('개별 문장 가중치를 전체 기준으로 초기화했습니다.');
+  });
+
   dom.btnVlmToggleAll.addEventListener('click', () => {
     if (!state.vlmResult) return;
     const enabledCount = state.vlmResult.items.filter(
@@ -2249,12 +2767,16 @@ function bindEvents(): void {
   });
 
   dom.btnVlmCopyOnly.addEventListener('click', async () => {
-    const texts = getEnabledVlmDetailTexts();
+    const entries = getEnabledWeightedVlmEntries();
+    const effectiveLineBreak: VlmLineBreakMode = state.settings.lineBreakByCategory
+      ? state.settings.vlmLineBreakMode
+      : 'block';
     const out = buildVlmOnlyCopyText(
-      texts,
+      entries,
       state.settings,
       getEffectiveVlmStyle(),
       state.vlmSettings.weight,
+      effectiveLineBreak,
     );
     if (!out) return;
     try {
@@ -2315,9 +2837,69 @@ function bindEvents(): void {
     });
   }
 
+  // 섹션 접기/펼치기 (임계값 · V5 보강 · 단부루 추출 태그)
+  const toggleFoldSection = (key: keyof FormatSettings['uiFold']) => {
+    state.settings.uiFold[key] = !state.settings.uiFold[key];
+    if (key === 'vlm' && state.settings.uiFold.vlm) {
+      state.openVlmDrawerId = null;
+    }
+    syncFoldUi();
+    void saveSettings(state.settings);
+  };
+  dom.btnFoldThreshold.addEventListener('click', () => toggleFoldSection('threshold'));
+  dom.btnFoldVlm.addEventListener('click', () => toggleFoldSection('vlm'));
+  dom.btnFoldTags.addEventListener('click', () => toggleFoldSection('tags'));
+
+  // EN | 한·영 | 한글 3단 표시 언어 전환
+  const applyDisplayLangMode = (mode: DisplayLangMode) => {
+    if (state.settings.displayLangMode === mode) return;
+    state.settings.displayLangMode = mode;
+    void saveSettings(state.settings);
+    syncLangUi();
+    renderTagsAndFooter();
+    if (mode !== 'en') {
+      void ensureMissingTranslations();
+    }
+    const label =
+      mode === 'en' ? '영문 원본' : mode === 'bi' ? '한·영 병기' : '한글 단독';
+    showToast(`표시 언어: ${label} (복사는 영문 유지)`);
+  };
+  dom.btnLangEn.addEventListener('click', () => applyDisplayLangMode('en'));
+  dom.btnLangBi.addEventListener('click', () => applyDisplayLangMode('bi'));
+  dom.btnLangKo.addEventListener('click', () => applyDisplayLangMode('ko'));
+
+  // V5 문장 줄바꿈 3단 순환 (가중치별 -> 줄마다 -> 붙임)
+  dom.btnVlmLineBreak.addEventListener('click', () => {
+    const idx = VLM_LINE_BREAK_ORDER.indexOf(state.settings.vlmLineBreakMode);
+    const next = VLM_LINE_BREAK_ORDER[(idx + 1) % VLM_LINE_BREAK_ORDER.length];
+    state.settings.vlmLineBreakMode = next;
+    void saveSettings(state.settings);
+    syncVlmLineBreakUi();
+    renderTagsAndFooter();
+    const desc =
+      next === 'weight'
+        ? '가중치별 자동 줄바꿈'
+        : next === 'sentence'
+          ? '문장마다 줄바꿈'
+          : '문장 한 덩어리(붙임)';
+    showToast(`V5 문장 줄바꿈: ${desc}`);
+  });
+
+  // 하단 1줄 영↔한 호버 대조 바 이벤트 위임
+  dom.panels.tags.addEventListener('mouseover', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest<HTMLElement>('[data-hover-hint]') : null;
+    if (target?.dataset.hoverHint) {
+      setHoverCompareText(target.dataset.hoverHint);
+    }
+  });
+  dom.panels.tags.addEventListener('mouseleave', () => {
+    setHoverCompareText(null);
+  });
+
   dom.sliderGeneral.addEventListener('input', () => {
     state.settings.generalThreshold = Number.parseFloat(dom.sliderGeneral.value);
     dom.valGeneral.textContent = state.settings.generalThreshold.toFixed(2);
+    syncFoldUi();
     renderTargetCard();
     renderTagsAndFooter();
   });
@@ -2329,6 +2911,7 @@ function bindEvents(): void {
   dom.sliderCharacter.addEventListener('input', () => {
     state.settings.characterThreshold = Number.parseFloat(dom.sliderCharacter.value);
     dom.valCharacter.textContent = state.settings.characterThreshold.toFixed(2);
+    syncFoldUi();
     renderTargetCard();
     renderTagsAndFooter();
   });
@@ -2392,12 +2975,26 @@ function bindEvents(): void {
     void saveSettings(state.settings);
     renderTagsAndFooter();
   });
+  dom.optOnlineTagTranslate.addEventListener('change', () => {
+    state.settings.enableOnlineTagTranslate = dom.optOnlineTagTranslate.checked;
+    void saveSettings(state.settings);
+    if (state.settings.enableOnlineTagTranslate && state.settings.displayLangMode !== 'en') {
+      void ensureMissingTranslations();
+    }
+    showToast(
+      state.settings.enableOnlineTagTranslate
+        ? '미등록 단부루 태그의 온라인 보조 번역을 켰습니다.'
+        : '오프라인 사전 번역만 사용합니다.',
+    );
+  });
   dom.btnResetToggles.addEventListener('click', () => {
     state.disabledTags.clear();
     state.includedOverrides.clear();
     state.disabledVlmIds.clear();
+    state.vlmItemWeights.clear();
+    state.openVlmDrawerId = null;
     renderTagsAndFooter();
-    showToast('선택 상태를 프리셋 기본으로 복원했습니다.');
+    showToast('선택 상태와 개별 가중치를 기본으로 복원했습니다.');
   });
 
   let copyBtnTimer: number | null = null;
@@ -2413,10 +3010,11 @@ function bindEvents(): void {
     });
     const text = buildCombinedCopyText(
       groups,
-      getEnabledVlmDetailTexts(),
+      getEnabledWeightedVlmEntries(),
       state.settings,
       getEffectiveVlmStyle(),
       state.vlmSettings.weight,
+      state.settings.vlmLineBreakMode,
     );
     if (!text) return;
     try {
@@ -2474,6 +3072,47 @@ function bindEvents(): void {
     applyPreviewHeight(PREVIEW_HEIGHT_DEFAULT);
     void saveSettings(state.settings);
     showToast('프롬프트 창 높이를 기본값으로 복원했습니다.');
+  });
+
+  const stepUiFontScale = (delta: number) => {
+    const next = clampUiFontScale(state.settings.uiFontScale + delta);
+    if (next === state.settings.uiFontScale) return;
+    state.settings.uiFontScale = next;
+    applyTypographySettings();
+    void saveSettings(state.settings);
+  };
+
+  dom.btnUiFontDec.addEventListener('click', () => stepUiFontScale(-UI_FONT_SCALE_STEP));
+  dom.btnUiFontInc.addEventListener('click', () => stepUiFontScale(UI_FONT_SCALE_STEP));
+  dom.btnUiFontReset.addEventListener('click', () => {
+    if (state.settings.uiFontScale === UI_FONT_SCALE_DEFAULT) return;
+    state.settings.uiFontScale = UI_FONT_SCALE_DEFAULT;
+    applyTypographySettings();
+    void saveSettings(state.settings);
+    showToast(`전체 UI 글자 크기를 표준(${UI_FONT_SCALE_DEFAULT}%)으로 복원했습니다.`);
+  });
+
+  const stepPromptFontSize = (delta: number) => {
+    const current = resolvePromptFontSize(state.settings.uiFontScale, state.settings.promptFontSize);
+    const next = clampPromptFontSize(current + delta);
+    if (next === null || (state.settings.promptFontSize !== null && next === state.settings.promptFontSize)) {
+      return;
+    }
+    state.settings.promptFontSize = next;
+    applyTypographySettings();
+    void saveSettings(state.settings);
+  };
+
+  dom.btnPromptFontDec.addEventListener('click', () => stepPromptFontSize(-PROMPT_FONT_SIZE_STEP));
+  dom.btnPromptFontInc.addEventListener('click', () => stepPromptFontSize(PROMPT_FONT_SIZE_STEP));
+  dom.btnPromptFontReset.addEventListener('click', () => {
+    if (state.settings.promptFontSize === null) return;
+    state.settings.promptFontSize = null;
+    applyTypographySettings();
+    void saveSettings(state.settings);
+    showToast(
+      `복사 프롬프트 글자 크기를 UI 연동(기본 ${formatPromptFontPx(PROMPT_FONT_SIZE_DEFAULT)})으로 복원했습니다.`,
+    );
   });
 
   dom.optPageQuickCopy.addEventListener('change', () => {
@@ -2822,6 +3461,16 @@ function bindEvents(): void {
     void patchVlmPreferences({ reasoningEffort: state.vlmSettings.reasoningEffort });
   });
 
+  dom.optVlmIncludeKo.addEventListener('change', () => {
+    state.vlmSettings.includeKorean = dom.optVlmIncludeKo.checked;
+    void patchVlmPreferences({ includeKorean: state.vlmSettings.includeKorean });
+    showToast(
+      state.vlmSettings.includeKorean
+        ? 'V5 보강 생성 시 한글 번역을 함께 수신합니다.'
+        : 'V5 보강 생성 시 영문만 수신합니다 (토큰 절약).',
+    );
+  });
+
   dom.textareaVlmCustom.addEventListener('change', () => {
     state.vlmSettings.customInstruction = dom.textareaVlmCustom.value.slice(0, 600);
     void patchVlmPreferences({ customInstruction: state.vlmSettings.customInstruction });
@@ -2847,6 +3496,7 @@ function bindEvents(): void {
         dom.selectVlmDepth.value = state.vlmSettings.depth;
         dom.selectVlmMaxDim.value = String(state.vlmSettings.maxDimension);
         dom.selectVlmReasoning.value = state.vlmSettings.reasoningEffort;
+        dom.optVlmIncludeKo.checked = state.vlmSettings.includeKorean;
         syncVlmWeightUi();
         if (document.activeElement !== dom.textareaVlmCustom) {
           dom.textareaVlmCustom.value = state.vlmSettings.customInstruction;
@@ -2989,6 +3639,7 @@ async function init(): Promise<void> {
     loadSettings(),
     loadVlmSettings(),
     loadVlmSecrets(),
+    loadOnlineTagKoCache(),
   ]);
   state.settings = loadedSettings;
   state.vlmSettings = loadedVlmSettings;

@@ -68,6 +68,7 @@ export class VlmClient {
       settings.depth,
       String(settings.maxDimension),
       settings.reasoningEffort,
+      settings.includeKorean ? '1' : '0',
       fnv1aHash(settings.customInstruction.trim()),
       anchorSummary,
     ].join('::');
@@ -133,6 +134,7 @@ export class VlmClient {
       includeDesignProps: request.includeDesignProps,
       style: settingsSnapshot.style,
       depth: settingsSnapshot.depth,
+      includeKorean: settingsSnapshot.includeKorean,
       customInstruction: settingsSnapshot.customInstruction,
     });
 

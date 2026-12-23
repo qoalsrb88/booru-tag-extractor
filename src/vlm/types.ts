@@ -29,6 +29,8 @@ export interface VlmDetailItem {
   id: string;
   category: VlmDetailCategory;
   text: string;
+  /** 자연스러운 한국어 번역 (VLM 동시 수신 또는 온디맨드 번역으로 채워짐) */
+  ko?: string;
 }
 
 export interface VlmProviderMeta {
@@ -59,6 +61,8 @@ export interface VlmSettings {
   reasoningEffort: VlmReasoningEffort;
   /** V5 보강 블록 전체 가중치 (0.1~2.0, 0.1 단위, 기본값 1.0 = 가중치 구문 미적용) */
   weight: number;
+  /** V5 보강 생성 시 JSON에 한국어 번역(ko)을 함께 수신할지 여부 (기본값: true) */
+  includeKorean: boolean;
   customInstruction: string;
 }
 
@@ -263,5 +267,6 @@ export const DEFAULT_VLM_SETTINGS: VlmSettings = {
   maxDimension: 1024,
   reasoningEffort: 'auto',
   weight: VLM_WEIGHT_DEFAULT,
+  includeKorean: true,
   customInstruction: '',
 };

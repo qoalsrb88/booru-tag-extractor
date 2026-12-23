@@ -115,6 +115,19 @@ export type ExecutionBackend = 'auto' | 'webgpu' | 'wasm';
 /** 이미지 우클릭 컨텍스트 메뉴 구성 (Chrome은 항목 1개일 때만 1뎁스 직통, 2개 이상이면 서브메뉴) */
 export type ImageContextMenuMode = 'quick-copy' | 'sidepanel' | 'both';
 
+/** 사이드패널 태그·V5 표시 언어 모드 (복사 프롬프트는 항상 영문 유지) */
+export type DisplayLangMode = 'en' | 'bi' | 'ko';
+
+/** 복사 프롬프트 내 V5 자연어 보강 문장 줄바꿈 정책 */
+export type VlmLineBreakMode = 'block' | 'weight' | 'sentence';
+
+/** 태그 결과 패널 주요 섹션 접힘 상태 */
+export interface UiFoldState {
+  threshold: boolean;
+  vlm: boolean;
+  tags: boolean;
+}
+
 export interface ModelPreset {
   id: string;
   label: string;
@@ -176,6 +189,18 @@ export interface FormatSettings {
   showGelbooruSearchBar: boolean;
   /** 이미지 우클릭 컨텍스트 메뉴 모드 (기본값: 'quick-copy' 1뎁스 직통) */
   imageContextMenuMode: ImageContextMenuMode;
+  /** 태그·V5 화면 표시 언어 모드 (기본값: 'en') */
+  displayLangMode: DisplayLangMode;
+  /** V5 자연어 보강 문장 줄바꿈 정책 (기본값: 'weight') */
+  vlmLineBreakMode: VlmLineBreakMode;
+  /** 오프라인 사전에 없는 희귀 일반 태그의 선택적 온라인 번역 사용 여부 (기본값: true) */
+  enableOnlineTagTranslate: boolean;
+  /** 주요 섹션 접기/펼치기 상태 (기본값: 임계값만 접힘) */
+  uiFold: UiFoldState;
+  /** 전체 UI 글자 크기 배율 (%, 85~125, 기본값: 100) */
+  uiFontScale: number;
+  /** 복사 프롬프트 전용 글자 크기(px, null이면 UI 배율에 자동 연동 · 기본 12.5px) */
+  promptFontSize: number | null;
 }
 
 /** Gelbooru 페이지 내 퀵 필터 바 전용 상태 (사이드 패널 설정과 저장 경합을 막기 위해 독립 키에 저장) */

@@ -1,19 +1,21 @@
 # 현재 작업 상태 (Working Memory — 덮어쓰기 전용, ≤ 100줄)
 
-- **갱신:** 2026-12-22 · **브랜치/버전:** `main` (`v0.4.0` 릴리스 완료)
-- **현재 단계:** `v0.4.0` 패키징(`booru-tag-extractor-v0.4.0.zip` · `latest.json` · `.sha256`) 및 GitHub Releases 게시 완료
+- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.4.0` 기반 기능 고도화 커밋 완료)
+- **현재 단계:** 사이드패널 UI·타이포그래피·한/영 대조·V5 개별 가중치 고도화 반영 및 빌드·테스트 검증 완료
 
 ## 방금 끝난 일
-- **Gelbooru 전용 검색 퀵 필터 바 (`src/booru/gelbooru-query.ts`, `src/booru/gelbooru-search-bar.ts`):**
-  - 순수 쿼리 엔진: `{ ~ }` OR 그룹·괄호 태그·복수 커스텀 `sort:`/`score:`·상속 키(`constructor` 등) 보존, 등급 단일 포함+다중 제외 불변식·`SFW` 프리셋, 공식 AI 태그(`ai-generated`, `ai_generated` 호환), `buildGelbooruSearchUrl()` 명시적 목록 URL 이동.
-  - 실사이트 DOM 계측 기반 UI: 목록 페이지 `#container` CSS Grid 4행(`div.searchArea` 바로 아래 `input#tags-search` 좌측선 칼정렬), 메인 홈 검색창 밀착 및 `body` `index_back.png` 배경 Y축 보정, 세그먼트 컨트롤·단색 SVG 아이콘·커스텀 셀렉트·자동완성 비간섭·`⚡즉시` 독립 저장소(`GELBOORU_SEARCH_PREFS`)·설정 ON/OFF 토글.
-  - 모드 B 3계열 교차 리뷰(Codex 1·2차 + Claude `cc1`) 결함 전량 반영.
-- **VLM 심층 보강 (`src/vlm/*`, `src/sidepanel/*`, `src/shared/tag-format.ts`):**
-  - 6종 백엔드(`Gemini`/`OpenAI`/`OpenRouter`/`Ollama`/`LM Studio`/`커스텀`), 칩 개별 토글, 추론 강도(`reasoningEffort`), **전체 가중치 슬라이더(NAI/로컬 문법 자동 변환)**, ONNX 무해 경고 배지 억제 포함.
-- **`v0.4.0` 릴리스 및 검증:** `typecheck` · `vitest` 81/81 PASS · `build` · `release:pack` · `v0.4.0` 태그 및 GitHub Releases 게시 완료.
+- **UI 타이포그래피 위계 & 글꼴 크기 옵션 (`src/sidepanel/*`, `src/shared/*`, `tests/typography-settings.test.ts`):**
+  - 전체 UI 폰트를 `Pretendard Variable` 우선 + 시스템 폴백으로 통일하고, 5단계 위계 토큰(`--t-micro 11` · `--t-xs 12` · `--t-sm 13` · `--t-md 14` · `--t-lg 15` × `--ui-font-scale`)으로 고정 px 일괄 전환.
+  - 복사 프롬프트 창을 `Pretendard 400 · 12.5px · 줄간격 1.42 · 칩 패딩 1px 5px · 행간 4px`로 개선.
+  - `모델 · 설정` 탭에 `4. 화면 · 글꼴 크기` 카드(전체 UI `85~125%` 5% 스텝퍼, 복사 프롬프트 UI 연동/독립 `0.5px` 스텝퍼, 실시간 미니 미리보기) 추가 및 즉시 반영·저장.
+- **태그·V5 표시 언어 전환 및 한/영 대조 (`src/shared/tag-ko-dict.ts`, `src/shared/tag-translate.ts`, `src/sidepanel/*`):**
+  - `EN | 한·영 | 한글` 3단 전환(복사 프롬프트는 영문 유지), 오프라인 단부루 한글 사전 + 선택적 온라인 번역 로컬 캐시, 하단 고정 1줄 영↔한 호버 대조 바 구현.
+- **V5 보강 UX 고도화 (`src/vlm/*`, `src/shared/tag-format.ts`, `src/sidepanel/*`):**
+  - 개별 문장 가중치 알약·확장 드로어·프리셋, V5 줄바꿈 정책(`가중치별 / 줄마다 / 붙임`), 주요 섹션 접기/펼치기(`uiFold`), V5 한글 번역 동시 수신(`includeKo`) 구현.
+- **검증:** `typecheck` · `vitest` 13개 파일 94/94 PASS · `build` (`dist/` 반영) · 420×860 데모 시각 확인 완료.
 
 ## 바로 할 다음 작업 (우선순위 순)
-1. 배포 ZIP(`booru-tag-extractor-v0.4.0.zip`) 및 `업데이트.bat` 실환경 스모크 테스트.
+1. 필요 시 `v0.4.1` 또는 `v0.5.0` 릴리스 패키징(`npm.cmd run release:pack`) 및 GitHub Releases 게시.
 2. 필요 시 2단계 확장(Gelbooru 커스텀 프리셋/고정 필터 · VLM 멀티캐릭터 분리 뷰) 검토.
 
 ## 열린 결정 / 주의사항

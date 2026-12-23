@@ -10,6 +10,7 @@ import {
 export interface BuiltVlmPrompts {
   systemPrompt: string;
   userPrompt: string;
+  includeKorean?: boolean;
 }
 
 export interface ParsedVlmDetails {
@@ -141,11 +142,13 @@ export function buildVlmPrompts(params: {
   includeDesignProps: boolean;
   style: VlmStyle;
   depth: VlmDepth;
+  includeKorean?: boolean;
   customInstruction?: string;
 }): BuiltVlmPrompts {
   const depthInfo = getDepthRange(params.depth);
   const scope = getPresetScopeInstruction(params.extractionPreset, params.includeDesignProps);
   const styleGuide = getStyleInstruction(params.style);
+  const includeKorean = Boolean(params.includeKorean);
 
   const uniqueAnchors: string[] = [];
   const seen = new Set<string>();
@@ -157,6 +160,10 @@ export function buildVlmPrompts(params: {
     uniqueAnchors.push(cleaned);
     if (uniqueAnchors.length >= 120) break;
   }
+
+  const jsonSchemaLine = includeKorean
+    ? '{"details":[{"category":"appearance|outfit|pose|expression|lighting|background|object|style|general","text":"...","ko":"자연스러운 한국어 번역"}]}'
+    : '{"details":[{"category":"appearance|outfit|pose|expression|lighting|background|object|style|general","text":"..."}]}';
 
   const systemPrompt = [
     'You are an expert visual detail extractor optimizing hybrid prompts for NovelAI Diffusion V5.',
@@ -171,8 +178,13 @@ export function buildVlmPrompts(params: {
     '- Describe ONLY directly observable visual facts in clear English.',
     '- NEVER repeat existing anchor tags verbatim or pad with generic quality/aesthetic buzzwords (e.g., masterpiece, breathtaking, stunning, intricate, highly detailed, anime style).',
     '- NEVER invent character names, franchise names, artist names, or narrative backstory not visible in the image.',
+    ...(includeKorean
+      ? [
+          '- For every item, also provide a concise, natural Korean translation of "text" in the "ko" field.',
+        ]
+      : []),
     '- Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):',
-    '{"details":[{"category":"appearance|outfit|pose|expression|lighting|background|object|style|general","text":"..."}]}',
+    jsonSchemaLine,
   ].join('\n');
 
   const userParts: string[] = [];
@@ -198,6 +210,7 @@ export function buildVlmPrompts(params: {
   return {
     systemPrompt,
     userPrompt: userParts.join('\n\n'),
+    includeKorean,
   };
 }
 
@@ -330,8 +343,18 @@ export function parseVlmDetailsResponse(
     if (norm) anchorSet.add(norm);
   }
 
+function normalizeKoText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || undefined;
+}
+
   const parsed = tryParseJsonPayload(trimmed);
-  const rawEntries: { category: VlmDetailCategory; text: string }[] = [];
+  const rawEntries: { category: VlmDetailCategory; text: string; ko?: string }[] = [];
   let fallbackParsed = false;
 
   if (parsed !== null) {
@@ -377,9 +400,13 @@ export function parseVlmDetailsResponse(
                   ? rec.description
                   : '';
           if (textCandidate) {
+            const koCandidate = normalizeKoText(
+              rec.ko ?? rec.korean ?? rec.ko_text ?? rec.translation,
+            );
             rawEntries.push({
               category: normalizeCategory(rec.category ?? rec.type),
               text: textCandidate,
+              ...(koCandidate ? { ko: koCandidate } : {}),
             });
           }
         }
@@ -456,6 +483,7 @@ export function parseVlmDetailsResponse(
       id: makeItemId(deduped.length, cleaned),
       category: entry.category,
       text: cleaned,
+      ...(entry.ko ? { ko: entry.ko } : {}),
     });
     if (deduped.length >= 16) break;
   }

@@ -26,7 +26,27 @@ import type {
   TagCategory,
   TagClassificationMap,
   TagItem,
+  VlmLineBreakMode,
 } from './types';
+
+/** 개별 가중치 오버라이드를 가질 수 있는 VLM 보강 출력 입력 항목 */
+export interface WeightedVlmEntry {
+  text: string;
+  /** 미지정/null이면 전체 가중치를 상속하며, 지정 시 전체 가중치를 대체(오버라이드)한다 */
+  weight?: number | null;
+}
+
+/** 연속 동일 가중치 병합 및 문법 래핑까지 완료된 VLM 출력 세그먼트 */
+export interface VlmOutputSegment {
+  /** 이 세그먼트의 유효 가중치 (0.1~2.0) */
+  weight: number;
+  /** 하나 이상의 항목이 전체 가중치와 다른 개별 오버라이드를 가지는지 여부 */
+  isOverride: boolean;
+  /** 이 세그먼트에 포함된 항목 개수 */
+  count: number;
+  /** 가중치 문법이 적용된 최종 출력 문자열 (구분 쉼표 제외) */
+  text: string;
+}
 
 export interface CopyOutputGroup {
   /** 그룹 식별자 (시맨틱 모드: SemanticLayoutSectionId, raw-all/폴백: TagCategory) */
@@ -313,35 +333,129 @@ export function formatVlmWeightValue(weight: number): string {
   return normalizeVlmWeight(weight).toFixed(1);
 }
 
-/** 활성화된 VLM 자연어 보강 항목만 문자열로 직렬화 (가중치 != 1.0 시 NAI :: 또는 로컬 () 문법 적용) */
+/** 개별 항목 가중치와 전체 가중치를 합성해 유효 가중치·오버라이드 여부를 산출한다 (이중 중첩 금지). */
+export function resolveEffectiveVlmWeight(
+  itemWeight: number | null | undefined,
+  globalWeight: number = VLM_WEIGHT_DEFAULT,
+): { weight: number; isOverride: boolean } {
+  const base = normalizeVlmWeight(globalWeight);
+  if (itemWeight === null || itemWeight === undefined) {
+    return { weight: base, isOverride: false };
+  }
+  const normalized = normalizeVlmWeight(itemWeight);
+  return {
+    weight: normalized,
+    isOverride: normalized !== base,
+  };
+}
+
+function wrapVlmSegmentText(
+  body: string,
+  weight: number,
+  escapeParens: boolean,
+): string {
+  const normalized = normalizeVlmWeight(weight);
+  if (normalized === VLM_WEIGHT_DEFAULT) {
+    return body;
+  }
+  const weightLabel = normalized.toFixed(1);
+  if (escapeParens) {
+    return `(${body}:${weightLabel})`;
+  }
+  return `${weightLabel}::${body} ::`;
+}
+
+/**
+ * VLM 자연어 보강 항목 목록을 유효 가중치·줄바꿈 정책('block' | 'weight' | 'sentence')에 따라
+ * 연속 동일 가중치 병합 및 NAI/로컬 문법 래핑까지 완료된 세그먼트 배열로 변환한다.
+ */
+export function buildVlmOutputSegments(
+  vlmDetails: readonly (string | WeightedVlmEntry)[],
+  settings: Pick<FormatSettings, 'separator' | 'escapeParens'>,
+  vlmStyle: 'phrases' | 'sentences',
+  globalWeight: number = VLM_WEIGHT_DEFAULT,
+  lineBreakMode: VlmLineBreakMode = 'weight',
+): VlmOutputSegment[] {
+  const normalizedItems: Array<{ text: string; weight: number; isOverride: boolean }> = [];
+  for (const raw of vlmDetails) {
+    const rawText = typeof raw === 'string' ? raw : raw.text;
+    const formatted = formatVlmDetailText(rawText, settings, vlmStyle);
+    if (!formatted) continue;
+    const rawWeight = typeof raw === 'string' ? null : raw.weight;
+    const resolved = resolveEffectiveVlmWeight(rawWeight, globalWeight);
+    normalizedItems.push({
+      text: formatted,
+      weight: resolved.weight,
+      isOverride: resolved.isOverride,
+    });
+  }
+
+  if (normalizedItems.length === 0) return [];
+
+  const isComma = settings.separator === 'comma';
+  const itemJoiner = vlmStyle === 'sentences' ? ' ' : isComma ? ', ' : ' ';
+
+  if (lineBreakMode === 'sentence') {
+    return normalizedItems.map((it) => ({
+      weight: it.weight,
+      isOverride: it.isOverride,
+      count: 1,
+      text: wrapVlmSegmentText(it.text, it.weight, settings.escapeParens),
+    }));
+  }
+
+  // 'weight' 및 'block' 모드에서는 인접한 동일 유효 가중치 항목을 하나의 블록으로 자동 병합한다
+  const grouped: Array<{ weight: number; isOverride: boolean; texts: string[] }> = [];
+  for (const it of normalizedItems) {
+    const last = grouped[grouped.length - 1];
+    if (last && last.weight === it.weight) {
+      last.texts.push(it.text);
+      last.isOverride = last.isOverride || it.isOverride;
+    } else {
+      grouped.push({
+        weight: it.weight,
+        isOverride: it.isOverride,
+        texts: [it.text],
+      });
+    }
+  }
+
+  return grouped.map((grp) => ({
+    weight: grp.weight,
+    isOverride: grp.isOverride,
+    count: grp.texts.length,
+    text: wrapVlmSegmentText(grp.texts.join(itemJoiner), grp.weight, settings.escapeParens),
+  }));
+}
+
+/** 활성화된 VLM 자연어 보강 항목만 문자열로 직렬화 (개별/전체 가중치 · 줄바꿈 정책 · NAI/로컬 문법 적용) */
 export function buildVlmOnlyCopyText(
-  vlmDetails: readonly string[],
+  vlmDetails: readonly (string | WeightedVlmEntry)[],
   settings: Pick<FormatSettings, 'separator' | 'trailingComma' | 'escapeParens'>,
   vlmStyle: 'phrases' | 'sentences',
   vlmWeight: number = VLM_WEIGHT_DEFAULT,
+  lineBreakMode: VlmLineBreakMode = 'weight',
 ): string {
-  const formatted = vlmDetails
-    .map((d) => formatVlmDetailText(d, settings, vlmStyle))
-    .filter(Boolean);
-  if (formatted.length === 0) return '';
+  const segments = buildVlmOutputSegments(
+    vlmDetails,
+    settings,
+    vlmStyle,
+    vlmWeight,
+    lineBreakMode,
+  );
+  if (segments.length === 0) return '';
 
   const isComma = settings.separator === 'comma';
-  const body =
-    vlmStyle === 'sentences'
-      ? formatted.join(' ')
-      : formatted.join(isComma ? ', ' : ' ');
-  const trailing = vlmStyle === 'phrases' && isComma && settings.trailingComma ? ',' : '';
+  const isPhrases = vlmStyle === 'phrases';
+  const trailing = isPhrases && isComma && settings.trailingComma ? ',' : '';
 
-  const weight = normalizeVlmWeight(vlmWeight);
-  if (weight === VLM_WEIGHT_DEFAULT) {
-    return `${body}${trailing}`;
+  if (lineBreakMode === 'block') {
+    const segJoiner = isPhrases && isComma ? ', ' : ' ';
+    return `${segments.map((s) => s.text).join(segJoiner)}${trailing}`;
   }
 
-  const weightLabel = weight.toFixed(1);
-  if (settings.escapeParens) {
-    return `(${body}:${weightLabel})${trailing}`;
-  }
-  return `${weightLabel}::${body} ::${trailing}`;
+  const lineJoiner = isPhrases && isComma ? ',\n' : '\n';
+  return `${segments.map((s) => s.text).join(lineJoiner)}${trailing}`;
 }
 
 /**
@@ -350,15 +464,26 @@ export function buildVlmOnlyCopyText(
  */
 export function buildCombinedCopyText(
   groups: readonly CopyOutputGroup[],
-  vlmDetails: readonly string[],
+  vlmDetails: readonly (string | WeightedVlmEntry)[],
   settings: Pick<
     FormatSettings,
     'separator' | 'trailingComma' | 'lineBreakByCategory' | 'escapeParens'
   >,
   vlmStyle: 'phrases' | 'sentences',
   vlmWeight: number = VLM_WEIGHT_DEFAULT,
+  lineBreakMode: VlmLineBreakMode = 'weight',
 ): string {
-  const vlmBlock = buildVlmOnlyCopyText(vlmDetails, settings, vlmStyle, vlmWeight);
+  // 카테고리 줄바꿈이 OFF이면 V5 문장도 줄바꿈 없이 한 줄로 이어서 출력한다
+  const effectiveLineBreak: VlmLineBreakMode = settings.lineBreakByCategory
+    ? lineBreakMode
+    : 'block';
+  const vlmBlock = buildVlmOnlyCopyText(
+    vlmDetails,
+    settings,
+    vlmStyle,
+    vlmWeight,
+    effectiveLineBreak,
+  );
   if (!vlmBlock) {
     return formatCopyGroupsToText(groups, settings);
   }

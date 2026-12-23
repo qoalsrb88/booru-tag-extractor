@@ -109,6 +109,10 @@ export function mergeVlmSettings(raw: Partial<VlmSettings> | undefined): VlmSett
       ? raw.reasoningEffort
       : DEFAULT_VLM_SETTINGS.reasoningEffort,
     weight: normalizeVlmWeight(raw.weight),
+    includeKorean:
+      typeof raw.includeKorean === 'boolean'
+        ? raw.includeKorean
+        : DEFAULT_VLM_SETTINGS.includeKorean,
     customInstruction:
       typeof raw.customInstruction === 'string' ? raw.customInstruction.slice(0, 600) : '',
   };
@@ -203,6 +207,7 @@ export async function patchVlmPreferences(
       | 'maxDimension'
       | 'reasoningEffort'
       | 'weight'
+      | 'includeKorean'
       | 'customInstruction'
     >
   >,

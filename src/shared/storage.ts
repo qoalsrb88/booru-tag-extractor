@@ -4,25 +4,69 @@ import {
   PREVIEW_HEIGHT_DEFAULT,
   PREVIEW_HEIGHT_MAX,
   PREVIEW_HEIGHT_MIN,
+  PROMPT_FONT_SIZE_DEFAULT,
+  PROMPT_FONT_SIZE_MAX,
+  PROMPT_FONT_SIZE_MIN,
+  PROMPT_FONT_SIZE_STEP,
   SETTINGS_VERSION,
   STORAGE_KEYS,
+  UI_FONT_SCALE_DEFAULT,
+  UI_FONT_SCALE_MAX,
+  UI_FONT_SCALE_MIN,
+  UI_FONT_SCALE_STEP,
 } from './constants';
 import { isValidExtractionPreset } from './presets';
 import type {
+  DisplayLangMode,
   FormatSettings,
   GelbooruSearchPrefs,
   ImageContextMenuMode,
   PendingAction,
+  VlmLineBreakMode,
 } from './types';
 
 function isValidImageContextMenuMode(value: unknown): value is ImageContextMenuMode {
   return value === 'quick-copy' || value === 'sidepanel' || value === 'both';
 }
 
+function isValidDisplayLangMode(value: unknown): value is DisplayLangMode {
+  return value === 'en' || value === 'bi' || value === 'ko';
+}
+
+function isValidVlmLineBreakMode(value: unknown): value is VlmLineBreakMode {
+  return value === 'block' || value === 'weight' || value === 'sentence';
+}
+
 export function clampPreviewHeight(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return PREVIEW_HEIGHT_DEFAULT;
   return Math.max(PREVIEW_HEIGHT_MIN, Math.min(PREVIEW_HEIGHT_MAX, Math.round(num)));
+}
+
+export function clampUiFontScale(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return UI_FONT_SCALE_DEFAULT;
+  const stepped = Math.round(num / UI_FONT_SCALE_STEP) * UI_FONT_SCALE_STEP;
+  return Math.max(UI_FONT_SCALE_MIN, Math.min(UI_FONT_SCALE_MAX, stepped));
+}
+
+export function clampPromptFontSize(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return null;
+  const stepped = Math.round(num / PROMPT_FONT_SIZE_STEP) * PROMPT_FONT_SIZE_STEP;
+  const clamped = Math.max(PROMPT_FONT_SIZE_MIN, Math.min(PROMPT_FONT_SIZE_MAX, stepped));
+  return Number(clamped.toFixed(1));
+}
+
+export function resolvePromptFontSize(
+  uiFontScale: number,
+  promptFontSize: number | null,
+): number {
+  const explicit = clampPromptFontSize(promptFontSize);
+  if (explicit !== null) return explicit;
+  const scale = clampUiFontScale(uiFontScale) / 100;
+  return clampPromptFontSize(PROMPT_FONT_SIZE_DEFAULT * scale) ?? PROMPT_FONT_SIZE_DEFAULT;
 }
 
 export function needsSettingsMigration(raw: Partial<FormatSettings> | undefined): boolean {
@@ -88,6 +132,32 @@ export function mergeSettings(raw: Partial<FormatSettings> | undefined): FormatS
     imageContextMenuMode: isValidImageContextMenuMode(raw.imageContextMenuMode)
       ? raw.imageContextMenuMode
       : DEFAULT_SETTINGS.imageContextMenuMode,
+    displayLangMode: isValidDisplayLangMode(raw.displayLangMode)
+      ? raw.displayLangMode
+      : DEFAULT_SETTINGS.displayLangMode,
+    vlmLineBreakMode: isValidVlmLineBreakMode(raw.vlmLineBreakMode)
+      ? raw.vlmLineBreakMode
+      : DEFAULT_SETTINGS.vlmLineBreakMode,
+    enableOnlineTagTranslate:
+      typeof raw.enableOnlineTagTranslate === 'boolean'
+        ? raw.enableOnlineTagTranslate
+        : DEFAULT_SETTINGS.enableOnlineTagTranslate,
+    uiFold: {
+      threshold:
+        typeof raw.uiFold?.threshold === 'boolean'
+          ? raw.uiFold.threshold
+          : DEFAULT_SETTINGS.uiFold.threshold,
+      vlm:
+        typeof raw.uiFold?.vlm === 'boolean'
+          ? raw.uiFold.vlm
+          : DEFAULT_SETTINGS.uiFold.vlm,
+      tags:
+        typeof raw.uiFold?.tags === 'boolean'
+          ? raw.uiFold.tags
+          : DEFAULT_SETTINGS.uiFold.tags,
+    },
+    uiFontScale: clampUiFontScale(raw.uiFontScale),
+    promptFontSize: clampPromptFontSize(raw.promptFontSize),
   };
 }
 
