@@ -1,7 +1,7 @@
 # 현재 작업 상태 (Working Memory — 덮어쓰기 전용, ≤ 100줄)
 
-- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.6.0` 릴리스 패키징 완료)
-- **현재 단계:** **Prompt Remix 확장팩 Phase 1~3 및 `v0.6.0` 릴리스 패키지 생성 완료** → 필요 시 `gh release create v0.6.0`으로 GitHub Releases 게시 대기
+- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.6.0` GitHub Releases 게시 완료)
+- **현재 단계:** **Prompt Remix 확장팩 Phase 1~3 구현 및 `v0.6.0` 릴리스 게시 완료** → 다음 작업: 사용자 피드백 반영 및 후속 고도화 (`v0.6.x`)
 
 ## 방금 끝난 일 (`Prompt Remix Phase 3` & `v0.6.0` 패키징)
 - **`↗ 새 탭 넓게 보기(remix.html)` 풀사이즈 워크스페이스 (`src/remix-page/*`, `src/sidepanel/remix/remix-panel.ts`, `remix-panel.css`):**
@@ -16,8 +16,7 @@
 - **검증:** `typecheck` · `build:remix-core` · `vitest` **17개 파일 125/125 PASS** · `build` · `release:pack` · 4종 미리보기 캡처 시각 확인 완료.
 
 ## 바로 할 다음 작업 (우선순위 순)
-1. **GitHub Releases 게시 (선택):** `release/` 산출물을 `gh release create v0.6.0 ...`으로 업로드.
-2. **사용자 피드백 반영 및 후속 고도화 (`v0.6.x`).**
+1. **사용자 실사용 피드백 수집 및 후속 고도화 (`v0.6.x`).**
 
 ## 열린 결정 / 주의사항
 - `models/` 내 사용자 동봉 `.onnx`/`.csv`는 빌드·업데이트 모든 경로에서 반드시 보존.
