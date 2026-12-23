@@ -1,22 +1,25 @@
 # 현재 작업 상태 (Working Memory — 덮어쓰기 전용, ≤ 100줄)
 
-- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.5.0` 기반 `v0.6.0-alpha` Prompt Remix Phase 1 통합 완료)
-- **현재 단계:** **프롬프트 리믹스(Prompt Remix) 확장팩 Phase 1 완료 및 `main` 통합** → 다음 세션에서 **Phase 2 (멀티 레퍼런스 이미지 첨부 · 3안 동시 비교 · 칩 개별 토글 · 커스텀 프리셋 관리)** 착수 대기 (상세 인계: `.local/handoff.md`)
+- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.5.0` 기반 `v0.6.0` Prompt Remix Phase 1~2 통합 완료)
+- **현재 단계:** **프롬프트 리믹스(Prompt Remix) 확장팩 Phase 2 완료 및 `main` 통합** → 다음 세션에서 **Phase 3 (`↗ 새 탭 넓게 보기 remix.html` + `build:remix-core` 독립 ESM 번들 추출)** 또는 `v0.6.0` 릴리스 패키징 착수 대기 (상세 인계: `.local/handoff.md`)
 
-## 방금 끝난 일 (`Prompt Remix Phase 1`, 모드 B 3계열 교차 검수 2회 완료)
-- **확정 설계서 ([docs/prompt-remix-design.md](docs/prompt-remix-design.md)):** 9개 핵심 의사결정(420px 사이드패널 `심플 ↔ 고급` 2모드, 텍스트 기본 전송 + 카드별 이미지 참조 ON, 최대 6장·768px 압축, NAI V5 하이브리드 기본, 공용 재료 보관함 + 다중 루트 분기 포레스트, Zero-DOM 순수 TS `src/remix-core/`) 정본화.
-- **VLM 멀티모달 전송 일반화 (`src/vlm/providers.ts`):** `callVlmMultimodal`(0~N장 이미지·커스텀 온도·JSON 스키마) 추출, 기존 `callVlmVision` 100% 하위 호환 유지.
-- **순수 TS 리믹스 코어 (`src/remix-core/*`):** Zero DOM / Zero Chrome API 무의존성 모듈(`types`, `slots`, `prompt-compiler`, `history-tree`, `presets`, `engine`, `README.md`) — 4단계 창의성 스펙트럼(`strict 0.25` → `balanced 0.55` → `creative 0.80` → `avantgarde 1.00`), 역할별 슬롯 추출, 하이브리드 수동 편집 자연어 보존(`parseEditedPromptWithBaseline`), 다중 루트 분기 포레스트, 내장 레시피 5종 + JSON Export/Import.
-- **확장 어댑터 & 사이드패널 UI (`src/remix/*`, `src/sidepanel/remix/*`, `src/sidepanel/main.ts`, `src/sidepanel/sidepanel.html`):**
-  - IndexedDB 단일 트랜잭션 원자 저장(`saveCardWithAssets`) 및 폴백 경고, `태그 결과` → `+ 리믹스` 원클릭 전송, 상단 `리믹스` 탭(설정 ON/OFF 토글), 심플/고급 2모드 UI, 노드별 미저장 초안 보존·분기(Fork)·재료 카드 재귀 승격.
-- **검증:** 모드 B 1차(Codex 7건 + Claude `cc1` 7건 → 통합 10건 전수 반영) + 2차 증분(Codex 치명/높음 0건 + 중간 5·낮음 1건 전수 반영) · `typecheck` · `vitest` 15개 파일 111/111 PASS · `build` PASS · 420×860 4종 데모 캡처(`tags`, `remix simple`, `remix advanced`, `125%`) 시각 확인 완료.
+## 방금 끝난 일 (`Prompt Remix Phase 2`, 모드 B 3계열 교차 검수 2회 완료)
+- **멀티 레퍼런스 이미지 & 카드 이미지 참조 (`src/remix/reference-image.ts`, `src/sidepanel/remix/remix-panel.ts`):**
+  - 파일 선택·드래그&드롭·클립보드(`Ctrl+V`) 첨부, `prepareImageForVlm(..., 768)` 사전 디코딩 검증·압축 및 IndexedDB `assets` 저장, 고급 모드 역할 라벨(`자유 참조`·`스타일·색감`·`의상·재질`·`포즈·구도`·`배경·분위기`), 카드별 `🖼️ 참조 ON/OFF` 토글 및 **합산 최대 6장 가드**.
+  - 리믹스 탭 드롭·붙여넣기 시 `main.ts` 전역 태그 추출 핸들러와의 충돌 차단, IndexedDB 메모리 폴백·일시 조회 오류 시 기존 레퍼런스 메타 영구 삭제 방어.
+- **3안 동시 생성 비교 & 결과 칩 개별 ON/OFF (`src/remix-core/slots.ts`, `history-tree.ts`, `engine.ts`):**
+  - 고급 모드 `1안 | 3안 동시 비교(보수·균형·파격)` 토글 및 결과 카드 상단 3안 세그먼트 탭 전환(`getVariantGroupNodes`).
+  - 결과 칩 개별 ON/OFF 드로어(`toggleOutputItemDisabled` / `resetOutputDisabledItems`), 출력 프로필(`tags-only` / `natural-prose`)과 칩·승격 동작 일치(`getEffectiveOutputItems`), 커밋된 수동 편집본(`manualOverride`) 칩 토글 시 원본 보존 `'칩 편집'` 자식 분기 생성, `editDraftSeq` 기반 저장 대기 초안 보호.
+- **고급 히스토리 상세 Diff & 커스텀 레시피 관리 (`src/remix-core/presets.ts`, `src/remix/prefs-storage.ts`):**
+  - 히스토리 행 `+N -M ▾` 상세 Diff 패널(`disabledItemIds` 반영 활성 항목 비교) 및 3안 배지 표시.
+  - 고급 모드 커스텀 레시피 `+ 현재 설정 저장`·덮어쓰기·삭제 및 JSON 내보내기/가져오기(`importRecipesJsonWithReport`, 최대 200건 + 초과/무효 안내), Web Locks(`navigator.locks`) 기반 다중 창 직렬화 및 `chrome.storage.onChanged` 실시간 동기화.
+- **검증:** 모드 B 1차(Codex 7건 + Claude `cc1` 7건 → 통합 9건 전수 반영) + 2차 증분(Codex 5건 전수 반영) · `typecheck` · `vitest` 16개 파일 120/120 PASS · `build` PASS · 420×860/2450 4종 데모 캡처 시각 확인 완료.
 
 ## 바로 할 다음 작업 (우선순위 순)
-1. **Prompt Remix Phase 2 (`.local/handoff.md` 기준 새 세션 착수):**
-   - 레퍼런스 이미지 N장 첨부(드롭·붙여넣기·파일 선택, 최대 6장, 768px 압축, 고급 역할 라벨) + 카드별 `🖼️ 이미지 참조 ON` 토글.
-   - 3안 동시 생성(보수/균형/파격 탭 비교) + 결과 태그·자연어 칩 개별 ON/OFF 드로어.
-   - 고급 모드 노드 간 상세 Diff 미리보기 + 커스텀 레시피 프리셋 저장·수정·삭제 및 JSON Export/Import UI.
-2. **Prompt Remix Phase 3:** `↗ 새 탭 넓게 보기(remix.html)` 풀사이즈 워크스페이스 + `build:remix-core` 독립 번들 추출.
+1. **Prompt Remix Phase 3 (`.local/handoff.md` 기준):**
+   - `↗ 새 탭 넓게 보기(remix.html)` 풀사이즈 2~3컬럼 워크스페이스(동일 IndexedDB 실시간 공유).
+   - `npm.cmd run build:remix-core` 독립 ESM + `.d.ts` 번들 출력 스크립트 추가.
+2. **v0.6.0 릴리스 패키징:** 버전 업(`package.json`·`manifest.json`·`APP_VERSION_FALLBACK`) 후 `npm.cmd run release:pack`으로 배포 ZIP·`latest.json`·`.sha256` 생성.
 
 ## 열린 결정 / 주의사항
 - `models/` 내 사용자 동봉 `.onnx`/`.csv`는 빌드·업데이트 모든 경로에서 반드시 보존.
@@ -26,4 +29,4 @@
 ## 이번 작업에서 읽을 파일
 - `AGENTS.md` — 프로젝트 불변식 및 검증 명령
 - `docs/prompt-remix-design.md` — 프롬프트 리믹스 확장팩 확정 설계서
-- `.local/handoff.md` — Phase 1 → Phase 2 세션 인계서 (git 미추적)
+- `.local/handoff.md` — Phase 2 → Phase 3 세션 인계서 (git 미추적)
