@@ -2,7 +2,29 @@
  * 다중 루트 분기 히스토리 포레스트 순수 연산 모듈 (Zero DOM / Zero Chrome 의존)
  */
 import { diffRemixOutputs } from './slots';
-import type { HistoryNode, RemixDiffResult } from './types';
+import type { HistoryNode, RemixDiffResult, RemixVariantLabel } from './types';
+
+const VARIANT_SORT_ORDER: Record<RemixVariantLabel, number> = {
+  conservative: 0,
+  balanced: 1,
+  bold: 2,
+};
+
+/** 같은 3안 비교 그룹(`variantGroupId`)에 속한 형제 노드들을 보수 → 균형 → 파격 순으로 반환한다. */
+export function getVariantGroupNodes(
+  nodes: readonly HistoryNode[],
+  targetNode: HistoryNode | null | undefined,
+): HistoryNode[] {
+  if (!targetNode?.variantGroupId) return [];
+  return nodes
+    .filter((n) => n.variantGroupId === targetNode.variantGroupId)
+    .sort((a, b) => {
+      const oa = a.variantLabel ? VARIANT_SORT_ORDER[a.variantLabel] : 99;
+      const ob = b.variantLabel ? VARIANT_SORT_ORDER[b.variantLabel] : 99;
+      if (oa !== ob) return oa - ob;
+      return a.createdAt - b.createdAt;
+    });
+}
 
 export interface FlatHistoryRow {
   node: HistoryNode;

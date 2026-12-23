@@ -169,7 +169,17 @@ export function parseEditedPromptWithBaseline(
   const v5Details: RemixNaturalDetail[] = [];
   const seenTags = new Set<string>();
   const seenDetails = new Set<string>();
+  const usedDetailIds = new Set<string>(baseDetails.map((d) => d.id).filter(Boolean));
   let customDetailIdx = 0;
+  const nextUniqueDetailId = (): string => {
+    while (usedDetailIds.has(`manual-d-${customDetailIdx}`)) {
+      customDetailIdx += 1;
+    }
+    const id = `manual-d-${customDetailIdx}`;
+    usedDetailIds.add(id);
+    customDetailIdx += 1;
+    return id;
+  };
 
   const lines = editedText
     .split(/\r?\n+/)
@@ -235,7 +245,7 @@ export function parseEditedPromptWithBaseline(
         v5Details.push(
           matched
             ? { ...matched }
-            : { id: `manual-d-${customDetailIdx++}`, category: 'general', text },
+            : { id: nextUniqueDetailId(), category: 'general', text },
         );
       }
       continue;
@@ -263,7 +273,7 @@ export function parseEditedPromptWithBaseline(
           v5Details.push(
             matchedBase
               ? { ...matchedBase }
-              : { id: `manual-d-${customDetailIdx++}`, category: 'general', text: part },
+              : { id: nextUniqueDetailId(), category: 'general', text: part },
           );
         }
       } else if (!seenTags.has(key)) {
@@ -407,13 +417,16 @@ export function composeRemixOutputText(
   const trailingComma = opts?.trailingComma ?? false;
 
   if (profile === 'tags-only') {
-    if (activeTags.length === 0) return activeDetails.join(', ');
+    if (output.tags.length === 0) {
+      return activeDetails.join(', ');
+    }
+    if (activeTags.length === 0) return '';
     const joined = activeTags.join(', ');
     return trailingComma ? `${joined},` : joined;
   }
 
   if (profile === 'natural-prose') {
-    if (activeDetails.length > 0) {
+    if (output.naturalDetails.length > 0) {
       return activeDetails.join('\n');
     }
     return activeTags.join(', ');
@@ -431,27 +444,67 @@ export function composeRemixOutputText(
   return sections.join('\n');
 }
 
-/** 두 리믹스 결과 간의 추가/제거된 태그 및 자연어 디테일 차이를 계산한다. */
+/**
+ * 출력 프로필과 `disabledItemIds`를 반영해 실제 최종 출력에 기여하는 활성 태그·자연어 항목만 반환한다.
+ */
+export function getEffectiveOutputItems(
+  output: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+    disabledItemIds?: readonly string[];
+  },
+  profile: RemixOutputProfile,
+): {
+  tags: string[];
+  naturalDetails: RemixNaturalDetail[];
+} {
+  const disabled = new Set(output.disabledItemIds ?? []);
+  const activeTags = output.tags.filter((tag) => !disabled.has(makeTagDisableId(tag)));
+  const activeDetails = output.naturalDetails.filter((detail) => !disabled.has(detail.id));
+
+  if (profile === 'tags-only' && output.tags.length > 0) {
+    return { tags: activeTags, naturalDetails: [] };
+  }
+  if (profile === 'natural-prose' && output.naturalDetails.length > 0) {
+    return { tags: [], naturalDetails: activeDetails };
+  }
+  return { tags: activeTags, naturalDetails: activeDetails };
+}
+
+/** 두 리믹스 결과 간의 추가/제거된 활성 태그 및 자연어 디테일 차이를 계산한다. */
 export function diffRemixOutputs(
-  prev: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> | null | undefined,
-  next: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'>,
+  prev:
+    | (Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+        disabledItemIds?: readonly string[];
+      })
+    | null
+    | undefined,
+  next: Pick<RemixOutputPayload, 'tags' | 'naturalDetails'> & {
+    disabledItemIds?: readonly string[];
+  },
 ): RemixDiffResult {
+  const nextDisabled = new Set(next.disabledItemIds ?? []);
+  const nextActiveTags = next.tags.filter((t) => !nextDisabled.has(makeTagDisableId(t)));
+  const nextActiveDetails = next.naturalDetails.filter((d) => !nextDisabled.has(d.id));
+
   if (!prev) {
     return {
-      addedTags: [...next.tags],
+      addedTags: [...nextActiveTags],
       removedTags: [],
-      addedDetails: next.naturalDetails.map((d) => d.text),
+      addedDetails: nextActiveDetails.map((d) => d.text),
       removedDetails: [],
     };
   }
 
+  const prevDisabled = new Set(prev.disabledItemIds ?? []);
+  const prevActiveTags = prev.tags.filter((t) => !prevDisabled.has(makeTagDisableId(t)));
+  const prevActiveDetails = prev.naturalDetails.filter((d) => !prevDisabled.has(d.id));
+
   const prevTagMap = new Map<string, string>();
-  for (const t of prev.tags) {
+  for (const t of prevActiveTags) {
     const key = tagComparisonKey(t);
     if (key && !prevTagMap.has(key)) prevTagMap.set(key, t);
   }
   const nextTagMap = new Map<string, string>();
-  for (const t of next.tags) {
+  for (const t of nextActiveTags) {
     const key = tagComparisonKey(t);
     if (key && !nextTagMap.has(key)) nextTagMap.set(key, t);
   }
@@ -466,12 +519,12 @@ export function diffRemixOutputs(
   }
 
   const prevDetailMap = new Map<string, string>();
-  for (const d of prev.naturalDetails) {
+  for (const d of prevActiveDetails) {
     const key = tagComparisonKey(d.text);
     if (key && !prevDetailMap.has(key)) prevDetailMap.set(key, d.text);
   }
   const nextDetailMap = new Map<string, string>();
-  for (const d of next.naturalDetails) {
+  for (const d of nextActiveDetails) {
     const key = tagComparisonKey(d.text);
     if (key && !nextDetailMap.has(key)) nextDetailMap.set(key, d.text);
   }
@@ -486,4 +539,47 @@ export function diffRemixOutputs(
   }
 
   return { addedTags, removedTags, addedDetails, removedDetails };
+}
+
+/**
+ * 결과 출력 payload에서 특정 칩(태그 `tag:<norm>` 또는 자연어 detail.id)의 비활성 상태를 토글하고
+ * 출력 프로필·포맷 옵션에 맞춰 `composedText`를 즉시 재조합한다.
+ */
+export function toggleOutputItemDisabled(
+  output: RemixOutputPayload,
+  itemId: string,
+  profile: RemixOutputProfile,
+  opts?: RemixOutputFormatOptions,
+): RemixOutputPayload {
+  const nextSet = new Set(output.disabledItemIds);
+  if (nextSet.has(itemId)) {
+    nextSet.delete(itemId);
+  } else {
+    nextSet.add(itemId);
+  }
+  const disabledItemIds = Array.from(nextSet);
+  const nextPayload: RemixOutputPayload = {
+    ...output,
+    disabledItemIds,
+    manualOverride: false,
+    composedText: '',
+  };
+  nextPayload.composedText = composeRemixOutputText(nextPayload, profile, opts);
+  return nextPayload;
+}
+
+/** 결과 출력의 모든 칩 비활성 상태를 해제하고 `composedText`를 재조합한다. */
+export function resetOutputDisabledItems(
+  output: RemixOutputPayload,
+  profile: RemixOutputProfile,
+  opts?: RemixOutputFormatOptions,
+): RemixOutputPayload {
+  const nextPayload: RemixOutputPayload = {
+    ...output,
+    disabledItemIds: [],
+    manualOverride: false,
+    composedText: '',
+  };
+  nextPayload.composedText = composeRemixOutputText(nextPayload, profile, opts);
+  return nextPayload;
 }

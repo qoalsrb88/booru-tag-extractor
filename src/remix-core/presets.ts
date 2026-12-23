@@ -173,14 +173,22 @@ export function exportRecipesJson(recipes: readonly RemixRecipe[]): string {
   return JSON.stringify(payload, null, 2);
 }
 
+export const MAX_IMPORT_RECIPES = 200;
+
+export interface ImportRecipesReport {
+  recipes: RemixRecipe[];
+  truncatedCount: number;
+  invalidCount: number;
+}
+
 /**
- * JSON 문자열에서 커스텀 레시피를 안전하게 검증·복구한다.
+ * JSON 문자열에서 커스텀 레시피를 안전하게 검증·복구하고 초과/무효 건수를 함께 보고한다.
  * 기존 ID와 충돌하는 항목은 새 ID로 안전 복제한다.
  */
-export function importRecipesJson(
+export function importRecipesJsonWithReport(
   jsonText: string,
   existingIds: ReadonlySet<string> = new Set(),
-): RemixRecipe[] {
+): ImportRecipesReport {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
@@ -201,10 +209,19 @@ export function importRecipesJson(
   const builtinIds = new Set(BUILTIN_REMIX_RECIPES.map((r) => r.id));
   const usedIds = new Set<string>([...existingIds, ...builtinIds]);
   const imported: RemixRecipe[] = [];
+  let truncatedCount = 0;
+  let invalidCount = 0;
 
-  for (let i = 0; i < rawList.length && imported.length < 50; i += 1) {
+  for (let i = 0; i < rawList.length; i += 1) {
     const clean = sanitizeRemixRecipe(rawList[i]);
-    if (!clean) continue;
+    if (!clean) {
+      invalidCount += 1;
+      continue;
+    }
+    if (imported.length >= MAX_IMPORT_RECIPES) {
+      truncatedCount += 1;
+      continue;
+    }
     let finalId = clean.id;
     if (usedIds.has(finalId)) {
       finalId = `user-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`;
@@ -216,5 +233,16 @@ export function importRecipesJson(
   if (imported.length === 0) {
     throw new Error('유효한 레시피를 찾지 못했습니다.');
   }
-  return imported;
+  return { recipes: imported, truncatedCount, invalidCount };
+}
+
+/**
+ * JSON 문자열에서 커스텀 레시피를 안전하게 검증·복구한다.
+ * 기존 ID와 충돌하는 항목은 새 ID로 안전 복제한다.
+ */
+export function importRecipesJson(
+  jsonText: string,
+  existingIds: ReadonlySet<string> = new Set(),
+): RemixRecipe[] {
+  return importRecipesJsonWithReport(jsonText, existingIds).recipes;
 }
