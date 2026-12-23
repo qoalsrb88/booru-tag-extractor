@@ -75,7 +75,7 @@ for (const pattern of forbiddenRefs) {
 const rootPkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
 const corePkg = {
   name: '@prompt-remix/core',
-  version: rootPkg.version || '0.5.0',
+  version: rootPkg.version || '0.6.0',
   description: 'Zero-DOM 순수 TypeScript 프롬프트 리믹스 코어 엔진 (4단계 창의성 · 다중 루트 분기 트리 · 레시피 직렬화)',
   type: 'module',
   main: './index.js',

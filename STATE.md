@@ -1,22 +1,23 @@
 # 현재 작업 상태 (Working Memory — 덮어쓰기 전용, ≤ 100줄)
 
-- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.5.0` 기반 `v0.6.0` Prompt Remix Phase 1~3 완료)
-- **현재 단계:** **프롬프트 리믹스(Prompt Remix) 확장팩 Phase 1~3 구현 완료** → 다음 단계: **`v0.6.0` 버전 업 및 릴리스 패키징(`release:pack`)**
+- **갱신:** 2026-12-23 · **브랜치/버전:** `main` (`v0.6.0` 릴리스 패키징 완료)
+- **현재 단계:** **Prompt Remix 확장팩 Phase 1~3 및 `v0.6.0` 릴리스 패키지 생성 완료** → 필요 시 `gh release create v0.6.0`으로 GitHub Releases 게시 대기
 
-## 방금 끝난 일 (`Prompt Remix Phase 3`)
+## 방금 끝난 일 (`Prompt Remix Phase 3` & `v0.6.0` 패키징)
 - **`↗ 새 탭 넓게 보기(remix.html)` 풀사이즈 워크스페이스 (`src/remix-page/*`, `src/sidepanel/remix/remix-panel.ts`, `remix-panel.css`):**
-  - 사이드패널 리믹스 툴바에 `↗ 넓게` 버튼 추가 → `chrome.tabs.create({ url: chrome.runtime.getURL('remix/remix.html') })` 및 사이드패널 `?open=vlm` VLM 설정 딥링크 연동.
-  - `RemixPanelController`에 `layoutMode: 'workspace'` 추가: 1180px+ 3컬럼(좌: 재료 카드 + 레퍼런스 이미지 / 중: 리믹스 설정 + 결과 + 칩 드로어 / 우: 상시 펼침 분기 히스토리 트리 + 상세 Diff), 820~1179px 2컬럼(좌: 재료·레퍼런스·히스토리 / 우: 설정·결과), < 820px 1컬럼 반응형 레이아웃.
-  - `src/remix/sync-bus.ts`(`BroadcastChannel`) + `chrome.storage.onChanged`(`REMIX_PREFS`·`REMIX_RECIPES`·`REMIX_REF_IMAGES`·`VLM_SETTINGS`·`VLM_SECRETS`·`SETTINGS`)로 사이드패널 ↔ 새 탭 간 동일 IndexedDB·설정 실시간 공유 및 미저장 수동 편집 초안(`resultDirty`) 보호.
-  - `scripts/build.mjs`에 `remix/remix.html`·`remix/remix.js` 엔트리 추가(`dist/models/` 보존), `scripts/package-release.mjs` 필수 진입점 검증 추가.
+  - 사이드패널 리믹스 툴바 `↗ 넓게` 버튼 → `remix/remix.html` 새 탭 오픈 및 `?open=vlm` VLM 설정 딥링크 연동.
+  - 1180px+ 3컬럼(좌: 재료+레퍼런스 / 중: 설정+결과+칩 드로어 / 우: 상시 펼침 분기 히스토리 트리+Diff), 820~1179px 2컬럼, < 820px 1컬럼 반응형 레이아웃.
+  - `src/remix/sync-bus.ts`(`BroadcastChannel`) + `chrome.storage.onChanged`로 사이드패널 ↔ 새 탭 간 동일 IndexedDB·설정 실시간 공유 및 미저장 편집 초안 보호.
 - **`npm.cmd run build:remix-core` 독립 ESM + `.d.ts` 번들 추출 (`scripts/build-remix-core.mjs`, `tsconfig.remix-core.json`):**
-  - `src/remix-core/`의 DOM 타입 의존 제거(`RemixAbortSignalLike`, 순수 복사)로 `lib: ["ES2022"], types: []` Zero-DOM/Zero-Chrome 컴파일 강제 및 `dist-remix-core/`(`index.js`, `index.d.ts`, `package.json`, `README.md`) 출력.
-- **검증:** `tests/remix-phase3.test.ts` 5건(워크스페이스 3컬럼·`↗ 넓게` 버튼·다중 창 실시간 동기화·초안 보호·`dist-remix-core/index.js` 실제 동적 import 스모크) 포함 전체 **17개 파일 125/125 PASS** · `typecheck` · `build:remix-core` · `build` PASS · 4종 미리보기 캡처(420×860 사이드패널 · 1440px 3컬럼 고급/심플 · 960px 2컬럼) 시각 확인 완료.
+  - `lib: ["ES2022"], types: []` Zero-DOM/Zero-Chrome 컴파일 강제 및 `dist-remix-core/`(`index.js`, `index.d.ts`, `package.json`, `README.md`) 출력.
+- **`v0.6.0` 버전 업 및 릴리스 패키징 (`release/`):**
+  - `package.json`, `manifest.json`, `src/shared/constants.ts`(`APP_VERSION_FALLBACK`), `src/sidepanel/sidepanel.html`, `scripts/build-remix-core.mjs`, `README.md` 갱신.
+  - `npm.cmd run release:pack` 통과: `booru-tag-extractor-v0.6.0.zip`, `booru-tag-extractor-latest.zip`, `latest.json`, `.sha256` 생성 (`remix/remix.html`·`remix/remix.js` 진입점 및 TagPack/코어 SHA-256 무결성 확인).
+- **검증:** `typecheck` · `build:remix-core` · `vitest` **17개 파일 125/125 PASS** · `build` · `release:pack` · 4종 미리보기 캡처 시각 확인 완료.
 
 ## 바로 할 다음 작업 (우선순위 순)
-1. **v0.6.0 릴리스 패키징:**
-   - `package.json`, `manifest.json`, `src/shared/constants.ts`(`APP_VERSION_FALLBACK`)를 `0.6.0`으로 갱신.
-   - `npm.cmd run release:pack -- --notes "..."`으로 배포 ZIP·`latest.json`·`.sha256` 생성 및 검증.
+1. **GitHub Releases 게시 (선택):** `release/` 산출물을 `gh release create v0.6.0 ...`으로 업로드.
+2. **사용자 피드백 반영 및 후속 고도화 (`v0.6.x`).**
 
 ## 열린 결정 / 주의사항
 - `models/` 내 사용자 동봉 `.onnx`/`.csv`는 빌드·업데이트 모든 경로에서 반드시 보존.

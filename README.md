@@ -7,6 +7,7 @@
 - **Booru 6종 자동 감지 · 원본 태그 추출 · 페이지 내 퀵 복사:** Danbooru, Gelbooru, Safebooru, Yande.re, Konachan, Rule34 포스트 페이지 진입 시 카테고리별 원본 태그 즉시 표시 + 원클릭 **AI 재추론·비교(일치/원본만/AI만/합집합)**, 그리고 포스트 이미지 바로 위 좌측 상단·검색 목록 각 썸네일 아래에 **페이지 내 퀵 복사 버튼** 자동 주입(설정 탭에서 표시 여부 토글 가능)
 - **Gelbooru 전용 검색 퀵 필터 바:** Gelbooru 목록(`s=list`) 상단 검색창 바로 아래와 메인 홈에 컴팩트 1줄 필터 바를 자동 주입해 등급(`G`/`S`/`Q`/`E` 3상태 포함/제외 + 원클릭 `SFW`), 정렬(`sort:`), 점수(`score:`), 실전 태그(`애니`/`AI`/`고화질`)를 클릭만으로 조합·즉시 검색할 수 있습니다(설정 탭에서 ON/OFF 토글 가능).
 - **VLM 심층 보강 (NAI v5 자연어 · 선택):** 기존 태그를 앵커로 삼아 태그만으로 잡기 어려운 재질·조명·손동작·표정·배경 디테일을 자연어로 보강합니다. 6종 백엔드(`Gemini` · `OpenAI` · `OpenRouter` · `로컬 Ollama` · `로컬 LM Studio` · `커스텀 OpenAI 호환`), 칩 개별 ON/OFF, 추론 강도(`reasoningEffort`), **전체 기준 및 개별 문장 가중치 드로어·프리셋(NAI `w::…::` / 로컬 `(…:w)` 자동 변환)**, V5 줄바꿈 정책(`가중치별`/`줄마다`/`붙임`), 한글 번역 동시 수신, 클라우드 안전 필터 거절 시 로컬 폴백 재시도를 지원합니다. *(유료 API 없이 로컬 GPU로 구동하는 모델 추천·연동법은 [로컬 VLM 심층 보강 가이드](docs/local-vlm-guide.md) 참고)*
+- **프롬프트 리믹스(Prompt Remix) 확장팩 & 풀사이즈 새 탭 워크스페이스:** 추출한 태그·V5 프롬프트를 `+ 리믹스`로 재료 카드 보관함에 쌓고, **심플 ↔ 고급 2모드**, **4단계 창의성 스펙트럼(`정합`·`조화`·`변주`·`파격`)**, **멀티 레퍼런스 이미지(카드 이미지 참조 포함 최대 6장 · 768px 자동 압축)**, **3안 동시 비교(보수·균형·파격)**, **결과 칩 개별 ON/OFF**, **다중 루트 분기 히스토리 트리 & 상세 Diff**, **커스텀 레시피 저장/JSON 내보내기·가져오기**를 지원합니다. 상단 `↗ 넓게` 버튼으로 사이드패널과 동일 IndexedDB를 실시간 공유하는 **풀사이즈 2~3컬럼 워크스페이스(`remix.html`)**를 열 수 있으며, `src/remix-core/`는 Zero-DOM 순수 TS 코어(`npm.cmd run build:remix-core`)로 타 프로젝트에 독립 이식 가능합니다.
 - **일반 웹 이미지 입력 4종 + 우클릭 태그 바로 복사:** Pinterest·X·Pixiv 등 어느 웹페이지에서든 이미지 우클릭 → **`태그 바로 복사 (현재 프리셋명)`**으로 사이드 패널을 열지 않고 백그라운드 AI 추론 후 클립보드에 즉시 복사(열린 사이드 패널 모델 자동 재사용, Booru 포스트 메인 이미지는 원본 태그 즉시 복사). 그 외 `사이드 패널에서 상세 추출`, 현재 페이지 이미지 자동 스캔, `Ctrl+V` 붙여넣기, 로컬 이미지 드래그&드롭 지원
 - **CORS/Referer 차단 우회:** 확장 권한 `fetch()` + 확장 자체 요청(`initiatorDomains: [chrome.runtime.id]`)으로만 한정된 동적 `declarativeNetRequest` Referer 규칙(Pixiv `pximg.net`·Booru CDN 등) + Content Script 캔버스 폴백
 - **3중 하이브리드 포터블 모델 공급:**
@@ -40,6 +41,9 @@ npm.cmd run sync:tagorg
 npm.cmd run typecheck
 npm.cmd test
 npm.cmd run build
+
+# @prompt-remix/core 독립 ESM + .d.ts 번들 빌드 (dist-remix-core/ 생성)
+npm.cmd run build:remix-core
 
 # 배포용 릴리스 ZIP + latest.json + .sha256 패키징 (release/ 생성)
 npm.cmd run release:pack -- --notes "릴리스 요약 문구"
