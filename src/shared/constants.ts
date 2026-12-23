@@ -335,7 +335,7 @@ export const KAOMOJI_TAGS = new Set<string>([
   '||_||',
 ]);
 
-export const APP_VERSION_FALLBACK = '0.4.0';
+export const APP_VERSION_FALLBACK = '0.5.0';
 export const GITHUB_REPO = 'qoalsrb88/booru-tag-extractor';
 export const UPDATE_MANIFEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/latest.json`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
