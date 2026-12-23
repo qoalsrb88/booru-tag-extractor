@@ -8,6 +8,7 @@
     "generate:icons": "node scripts/generate-icons.mjs",
     "sync:tagorg": "node scripts/sync-tagorg.mjs",
     "build": "node scripts/build.mjs",
+    "build:remix-core": "node scripts/build-remix-core.mjs",
     "release:pack": "node scripts/package-release.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

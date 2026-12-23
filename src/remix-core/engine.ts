@@ -17,6 +17,7 @@ import {
   type MaterialCard,
   type PreparedReferenceImage,
   type ReferenceImageRole,
+  type RemixAbortSignalLike,
   type RemixCardSourceKind,
   type RemixNaturalDetail,
   type RemixOutputFormatOptions,
@@ -36,7 +37,7 @@ export interface RemixTransportInput {
   }[];
   temperature: number;
   geminiResponseSchema?: Record<string, unknown>;
-  signal?: AbortSignal;
+  signal?: RemixAbortSignalLike;
 }
 
 export interface RemixTransportResult {

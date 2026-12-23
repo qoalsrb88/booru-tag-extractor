@@ -3696,8 +3696,13 @@ function bindEvents(): void {
         );
         changed = true;
       }
-      if (changes[STORAGE_KEYS.REMIX_RECIPES] || changes[STORAGE_KEYS.REMIX_REF_IMAGES]) {
+      if (
+        changes[STORAGE_KEYS.REMIX_PREFS] ||
+        changes[STORAGE_KEYS.REMIX_RECIPES] ||
+        changes[STORAGE_KEYS.REMIX_REF_IMAGES]
+      ) {
         void remixController?.syncStorageChanges({
+          prefsChanged: Boolean(changes[STORAGE_KEYS.REMIX_PREFS]),
           recipesChanged: Boolean(changes[STORAGE_KEYS.REMIX_RECIPES]),
           refImagesChanged: Boolean(changes[STORAGE_KEYS.REMIX_REF_IMAGES]),
         });
@@ -3877,6 +3882,14 @@ async function init(): Promise<void> {
       return hints;
     },
     onOpenVlmSettings: () => openVlmSettingsSection(),
+    onOpenFullPage: () => {
+      if (typeof chrome !== 'undefined' && chrome.tabs?.create && chrome.runtime?.getURL) {
+        void chrome.tabs.create({ url: chrome.runtime.getURL('remix/remix.html') });
+      } else {
+        const suffix = isDemo ? '?demo=1&mode=advanced' : '';
+        window.open(`../remix/remix.html${suffix}`, '_blank', 'noopener,noreferrer');
+      }
+    },
     onShowToast: (msg) => showToast(msg),
     onTabHiddenWhileActive: () => {
       if (state.activeTab === 'remix') {
@@ -3894,6 +3907,11 @@ async function init(): Promise<void> {
   }
   updateBackendBadge();
   dom.currentVersionPill.textContent = `v${getInstalledVersion()}`;
+
+  const openParam = new URLSearchParams(location.search).get('open');
+  if (openParam === 'vlm') {
+    openModelSettingsSection('vlm-settings');
+  }
 
   if (loadDemoPreviewIfRequested()) {
     const demoParams = new URLSearchParams(location.search);

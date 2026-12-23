@@ -56,6 +56,7 @@ await build({
     rollupOptions: {
       input: {
         sidepanel: resolve(ROOT, 'src/sidepanel/sidepanel.html'),
+        remix: resolve(ROOT, 'src/remix-page/remix.html'),
         offscreen: resolve(ROOT, 'src/offscreen/offscreen.html'),
         'background/service-worker': resolve(ROOT, 'src/background/service-worker.ts'),
         'ai/inference.worker': resolve(ROOT, 'src/ai/inference.worker.ts'),
@@ -64,6 +65,7 @@ await build({
         format: 'es',
         entryFileNames: (chunkInfo) => {
           if (chunkInfo.name === 'sidepanel') return 'sidepanel/main.js';
+          if (chunkInfo.name === 'remix') return 'remix/remix.js';
           if (chunkInfo.name === 'offscreen') return 'offscreen/offscreen.js';
           return '[name].js';
         },
@@ -89,6 +91,7 @@ function relocateHtml(srcRel, dstRel, entryDir) {
 }
 
 relocateHtml('src/sidepanel/sidepanel.html', 'sidepanel/sidepanel.html', 'sidepanel');
+relocateHtml('src/remix-page/remix.html', 'remix/remix.html', 'remix');
 relocateHtml('src/offscreen/offscreen.html', 'offscreen/offscreen.html', 'offscreen');
 if (existsSync(resolve(DIST, 'src'))) {
   rmSync(resolve(DIST, 'src'), { recursive: true, force: true });

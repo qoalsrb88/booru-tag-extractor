@@ -90,6 +90,8 @@ function assertManifestEntrypoints(baseDir, manifestObj) {
   const paths = [
     manifestObj.background.service_worker,
     manifestObj.side_panel.default_path,
+    'remix/remix.html',
+    'remix/remix.js',
     'offscreen/offscreen.html',
     'offscreen/offscreen.js',
     ...csJs,

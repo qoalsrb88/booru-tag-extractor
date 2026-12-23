@@ -33,3 +33,11 @@ const engine = new RemixEngine({
 
 - **웹 앱 / Electron:** `RemixStore`를 IndexedDB 또는 SQLite로 연결
 - **CLI / 백엔드:** `RemixStore`를 JSON 파일 또는 DB로 연결하고 `RemixTransport`에서 표준 `fetch`로 LLM 호출
+
+## 독립 ESM + `.d.ts` 패키지 빌드
+
+```powershell
+npm.cmd run build:remix-core
+```
+
+실행 시 `dist-remix-core/` 폴더에 Zero-DOM(`lib: ["ES2022"]`, `types: []`) 검증을 통과한 단일 ESM 번들(`index.js`)과 타입 선언(`index.d.ts`), 패키지 메타데이터(`package.json`)가 출력됩니다. 타 프로젝트에서 `dist-remix-core/`를 그대로 복사하거나 로컬 패키지로 연결해 바로 `import { RemixEngine } from '@prompt-remix/core'` 형태로 사용할 수 있습니다.

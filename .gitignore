@@ -1,6 +1,7 @@
 # 의존성 · 빌드 · 릴리스 산출물
 node_modules/
 dist/
+dist-remix-core/
 release/
 *.onnx
 public/models/**/*.csv

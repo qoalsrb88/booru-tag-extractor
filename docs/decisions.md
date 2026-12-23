@@ -11,3 +11,4 @@
 - 2026-12-21 · 마지막 쉼표(`trailingComma`)·TagOrganizer 기본 레이아웃 세부 섹션별 줄바꿈(`lineBreakByCategory`) 기본 ON 및 프롬프트 창·태그 칩 양쪽 세부 섹션별 옅은 색상 팔레트 채택 · 전체 프롬프트 중간 삽입 워크플로 편의성과 다크 테마 내 카테고리 시인성 확보
 - 2026-12-21 · 이미지 우클릭 컨텍스트 메뉴 기본값을 '태그 바로 복사만(1뎁스 직통)'으로 변경하고 설정에서 3가지 모드(`quick-copy` / `sidepanel` / `both`) 선택 제공 · Chrome의 2항목 이상 강제 서브메뉴 묶음으로 인한 불필요한 뎁스 이동 제거
 - 2026-12-23 · `모델 · 설정` 탭(`#panel-model`)을 상단 3탭 유지 + 내부 고정 4단 서브탭(`AI 모델` · `VLM` · `태그·화면` · `연동·정보`), 로컬 커스텀 모델 기본 접힘, VLM 연결/옵션 2카드 분리 및 딥링크 라우팅(`model-subtabs.ts`)으로 재구성 · 8카드 장거리 스크롤 해소 및 125% 글꼴 확대 시 상단 메인 탭 레이아웃 안정성 확보
+- 2026-12-23 · Prompt Remix Phase 3 풀사이즈 새 탭(`remix/remix.html`)에 `BroadcastChannel`(`src/remix/sync-bus.ts`) 기반 다중 창 IndexedDB 실시간 동기화를 도입하고, `src/remix-core/`는 `tsconfig.remix-core.json`(`lib: ["ES2022"], types: []`) + `build:remix-core`로 Zero-DOM 독립 ESM + `.d.ts` 번들 추출을 구조적으로 강제 · 사이드패널과 풀사이즈 워크스페이스 간 데이터 일관성 및 타 프로젝트 이식성 확보

@@ -39,7 +39,7 @@ export function createVlmRemixTransport(source: VlmTransportSource): RemixTransp
           model: profile.model,
           apiKey,
           reasoningEffort: settingsSnapshot.reasoningEffort,
-          signal: input.signal,
+          signal: input.signal as AbortSignal | undefined,
           fetchImpl: source.fetchImpl,
         },
         {

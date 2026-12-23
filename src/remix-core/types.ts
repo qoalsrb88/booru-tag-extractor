@@ -7,6 +7,11 @@ export const REMIX_SCHEMA_VERSION = 1 as const;
 export const MAX_REMIX_REFERENCE_IMAGES = 6;
 export const MAX_REMIX_CARDS_PER_RUN = 8;
 
+/** DOM · Node · Workers 모든 런타임의 AbortSignal과 호환되는 순수 구조적 인터페이스 */
+export interface RemixAbortSignalLike {
+  readonly aborted: boolean;
+}
+
 export type RemixUiMode = 'simple' | 'advanced';
 
 export type RemixCardSourceKind = 'booru' | 'ai' | 'manual' | 'remix-promoted';
@@ -152,7 +157,7 @@ export interface RemixRunRequest {
   branchLabel?: string;
   recipeId?: string;
   formatOptions?: RemixOutputFormatOptions;
-  signal?: AbortSignal;
+  signal?: RemixAbortSignalLike;
 }
 
 export interface RemixOutputPayload {

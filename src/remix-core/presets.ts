@@ -97,7 +97,11 @@ const VALID_CONFLICT = new Set<RemixConflictPolicy>([
 const VALID_LOCKS = new Set<RemixSlotLock>(['appearance', 'outfit', 'pose', 'lighting']);
 
 export function getDefaultRemixRecipe(): RemixRecipe {
-  return structuredClone(BUILTIN_REMIX_RECIPES[1]); // 디자인 하이브리드
+  const base = BUILTIN_REMIX_RECIPES[1]; // 디자인 하이브리드
+  return {
+    ...base,
+    lockedSlots: [...base.lockedSlots],
+  };
 }
 
 export function sanitizeRemixRecipe(

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prompt Remix Workspace — Booru Tag Extractor</title>
+    <link rel="stylesheet" href="../sidepanel/sidepanel.css" />
+    <link rel="stylesheet" href="../sidepanel/remix/remix-panel.css" />
+    <link rel="stylesheet" href="./remix-page.css" />
+  </head>
+  <body class="remix-page-body">
+    <div class="workspace-shell">
+      <header class="ws-topbar">
+        <div class="ws-brand">
+          <span class="brand-mark" aria-hidden="true">#</span>
+          <div class="brand-text">
+            <h1>Prompt Remix Workspace</h1>
+            <p class="subtitle">
+              사이드패널과 동일 저장소(IndexedDB)를 실시간 공유하는 풀사이즈 3컬럼 리믹스 작업 공간
+            </p>
+          </div>
+        </div>
+        <div class="ws-topbar-actions">
+          <span id="ws-card-count-pill" class="badge badge-idle">재료 카드 0개</span>
+          <span id="ws-vlm-status-pill" class="badge badge-idle">VLM 확인 중...</span>
+          <button
+            id="btn-ws-sync"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            title="사이드패널의 최신 재료 카드·히스토리를 다시 불러옵니다"
+          >
+            ↻ 동기화
+          </button>
+          <button
+            id="btn-ws-vlm-settings"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            title="VLM 연결 설정 열기"
+          >
+            VLM 설정
+          </button>
+        </div>
+      </header>
+
+      <main
+        id="remix-workspace-root"
+        class="workspace-root"
+        aria-label="프롬프트 리믹스 풀사이즈 워크스페이스"
+      ></main>
+
+      <div id="ws-toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

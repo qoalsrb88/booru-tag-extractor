@@ -77,6 +77,11 @@ import {
   readImageBlobAsDataUrl,
   remainingReferenceImageSlots,
 } from '../../remix/reference-image';
+import {
+  BroadcastRemixSyncBus,
+  type RemixSyncBusLike,
+  type RemixSyncScope,
+} from '../../remix/sync-bus';
 import { createTagOrgSlotClassifier } from '../../remix/tagorg-classifier';
 import { createVlmRemixTransport } from '../../remix/vlm-transport';
 import type { TagCategory, TagClassificationMap, TagItem } from '../../shared/types';
@@ -91,10 +96,12 @@ import {
 
 export interface RemixPanelHost {
   container: HTMLElement;
-  tabButton: HTMLButtonElement;
-  tabBadge: HTMLSpanElement;
-  navTabsRoot: HTMLElement;
-  optShowRemixTab: HTMLInputElement;
+  /** 레이아웃 모드: 기본 'sidepanel'(420px 1컬럼) · 'workspace'(새 탭 풀사이즈 2~3컬럼) */
+  layoutMode?: 'sidepanel' | 'workspace';
+  tabButton?: HTMLButtonElement;
+  tabBadge?: HTMLSpanElement;
+  navTabsRoot?: HTMLElement;
+  optShowRemixTab?: HTMLInputElement;
   getVlmSettings: () => VlmSettings;
   getVlmSecrets: () => VlmSecrets;
   getFormatOptions: () => RemixOutputFormatOptions;
@@ -103,10 +110,16 @@ export interface RemixPanelHost {
   getCategoryHints?: () => ReadonlyMap<string, TagCategory>;
   onOpenVlmSettings: () => void;
   onShowToast: (msg: string) => void;
-  onTabHiddenWhileActive: () => void;
+  onTabHiddenWhileActive?: () => void;
+  /** 사이드패널 툴바 '↗ 넓게 보기' 버튼 클릭 시 풀사이즈 워크스페이스 탭을 연다 */
+  onOpenFullPage?: () => void;
+  /** 보관함 재료 카드 개수가 바뀔 때 호스트(헤더 배지 등)에 알린다 */
+  onCardsCountChange?: (count: number) => void;
   isDemoMode?: boolean;
   /** 테스트·커스텀 환경용 저장소 주입 (생략 시 기본 IndexedDB/Memory 선택) */
   storeOverride?: ExtendedRemixStore;
+  /** 테스트용 다중 창 동기화 버스 주입 */
+  syncBusOverride?: RemixSyncBusLike;
 }
 
 interface CardSelectionState {
@@ -150,8 +163,13 @@ function makeCardCode(index: number): string {
 
 export class RemixPanelController {
   private readonly host: RemixPanelHost;
+  private readonly layoutMode: 'sidepanel' | 'workspace';
   private readonly store: ExtendedRemixStore;
   private readonly engine: RemixEngine;
+  private readonly syncBus: RemixSyncBusLike | null;
+  private readonly ownsSyncBus: boolean;
+  private unsubscribeSync: (() => void) | null = null;
+  private reloadSeq = 0;
 
   private prefs: RemixPreferences = structuredClone(DEFAULT_REMIX_PREFS);
   private customRecipes: RemixRecipe[] = [];
@@ -203,9 +221,20 @@ export class RemixPanelController {
 
   constructor(host: RemixPanelHost) {
     this.host = host;
+    this.layoutMode = host.layoutMode ?? 'sidepanel';
     this.store =
       host.storeOverride ??
       (host.isDemoMode ? new MemoryRemixStore() : new IndexedDbRemixStore());
+    if (host.syncBusOverride) {
+      this.syncBus = host.syncBusOverride;
+      this.ownsSyncBus = false;
+    } else if (!host.isDemoMode) {
+      this.syncBus = new BroadcastRemixSyncBus();
+      this.ownsSyncBus = true;
+    } else {
+      this.syncBus = null;
+      this.ownsSyncBus = false;
+    }
 
     const transport = createVlmRemixTransport({
       getSettings: () => this.host.getVlmSettings(),
@@ -306,20 +335,29 @@ export class RemixPanelController {
       }
     }
 
-    this.host.optShowRemixTab.checked = this.prefs.showRemixTab;
-    this.host.optShowRemixTab.addEventListener('change', () => {
-      this.prefs.showRemixTab = this.host.optShowRemixTab.checked;
-      this.syncTabVisibility();
-      if (!this.prefs.showRemixTab) {
-        this.host.onTabHiddenWhileActive();
-      }
-      void this.persistPrefs();
-      this.host.onShowToast(
-        this.prefs.showRemixTab
-          ? '프롬프트 리믹스 탭을 표시합니다.'
-          : '프롬프트 리믹스 탭을 숨겼습니다.',
-      );
-    });
+    if (this.host.optShowRemixTab) {
+      this.host.optShowRemixTab.checked = this.prefs.showRemixTab;
+      this.host.optShowRemixTab.addEventListener('change', () => {
+        if (!this.host.optShowRemixTab) return;
+        this.prefs.showRemixTab = this.host.optShowRemixTab.checked;
+        this.syncTabVisibility();
+        if (!this.prefs.showRemixTab) {
+          this.host.onTabHiddenWhileActive?.();
+        }
+        void this.persistPrefs();
+        this.host.onShowToast(
+          this.prefs.showRemixTab
+            ? '프롬프트 리믹스 탭을 표시합니다.'
+            : '프롬프트 리믹스 탭을 숨겼습니다.',
+        );
+      });
+    }
+
+    if (this.syncBus && !this.unsubscribeSync) {
+      this.unsubscribeSync = this.syncBus.subscribe((scope) => {
+        void this.reloadFromStore(scope);
+      });
+    }
 
     this.bindGlobalPasteListener();
     this.syncTabVisibility();
@@ -327,11 +365,13 @@ export class RemixPanelController {
     this.render();
   }
 
-  /** 리믹스 탭이 활성화된 상태에서 클립보드 이미지(Ctrl+V)를 바로 레퍼런스로 첨부한다. */
+  /** 리믹스 탭/워크스페이스가 활성화된 상태에서 클립보드 이미지(Ctrl+V)를 바로 레퍼런스로 첨부한다. */
   private bindGlobalPasteListener(): void {
     if (this.pasteHandler || typeof document === 'undefined') return;
     this.pasteHandler = (ev: ClipboardEvent) => {
-      if (!this.host.container.classList.contains('is-active')) return;
+      const isActive =
+        this.layoutMode === 'workspace' || this.host.container.classList.contains('is-active');
+      if (!isActive) return;
       const items = ev.clipboardData?.items;
       if (!items || items.length === 0) return;
 
@@ -351,11 +391,100 @@ export class RemixPanelController {
     document.addEventListener('paste', this.pasteHandler);
   }
 
-  /** 테스트·언마운트 시 전역 paste 리스너를 정리한다. */
+  /** 테스트·언마운트 시 전역 paste 리스너와 다중 창 동기화 채널을 정리한다. */
   destroy(): void {
     if (this.pasteHandler && typeof document !== 'undefined') {
       document.removeEventListener('paste', this.pasteHandler);
       this.pasteHandler = null;
+    }
+    if (this.unsubscribeSync) {
+      this.unsubscribeSync();
+      this.unsubscribeSync = null;
+    }
+    if (this.ownsSyncBus && this.syncBus) {
+      this.syncBus.close();
+    }
+  }
+
+  private notifyStoreChanged(scope: RemixSyncScope): void {
+    if (this.store.isUsingMemoryFallback()) return;
+    this.syncBus?.publish(scope);
+  }
+
+  /**
+   * 다른 창(사이드패널 ↔ 새 탭 remix.html)이 IndexedDB를 변경했을 때 최신 카드·히스토리를
+   * 안전하게 재동기화한다. 사용자가 현재 편집 중인 미저장 초안(`resultDirty`)은 절대 덮어쓰지 않는다.
+   */
+  async reloadFromStore(scope: RemixSyncScope = 'all'): Promise<void> {
+    if (this.host.isDemoMode && !this.host.syncBusOverride) return;
+    const seq = ++this.reloadSeq;
+    const reloadCards = scope === 'cards' || scope === 'all';
+    const reloadHistory = scope === 'history' || scope === 'all';
+
+    try {
+      const [latestCards, latestHistory] = await Promise.all([
+        reloadCards ? this.store.loadCards() : Promise.resolve<MaterialCard[] | null>(null),
+        reloadHistory ? this.store.loadHistory() : Promise.resolve<HistoryNode[] | null>(null),
+      ]);
+      if (seq !== this.reloadSeq) return;
+
+      if (latestCards) {
+        const nextIds = new Set(latestCards.map((c) => c.id));
+        const prevIds = new Set(this.cards.map((c) => c.id));
+        for (const oldId of Array.from(this.selectionMap.keys())) {
+          if (!nextIds.has(oldId)) this.selectionMap.delete(oldId);
+        }
+        const selectedNow = Array.from(this.selectionMap.values()).filter((s) => s.selected).length;
+        let autoSelected = selectedNow;
+        for (const card of latestCards) {
+          if (!prevIds.has(card.id)) {
+            const shouldSelect = autoSelected < MAX_REMIX_CARDS_PER_RUN;
+            if (shouldSelect) autoSelected += 1;
+            this.ensureSelectionEntry(card.id, shouldSelect);
+          } else {
+            this.ensureSelectionEntry(card.id, false);
+          }
+          if (card.thumbAssetId && !this.thumbUrlCache.has(card.thumbAssetId)) {
+            const asset = await this.store.getAsset(card.thumbAssetId).catch(() => null);
+            if (seq !== this.reloadSeq) return;
+            if (asset?.dataUrl) this.thumbUrlCache.set(card.thumbAssetId, asset.dataUrl);
+          }
+        }
+        this.cards = latestCards;
+        this.updateTabBadge();
+      }
+
+      if (latestHistory) {
+        const normalized = latestHistory.map((n) => this.dedupeNodeDetailIds(n));
+        const validIds = new Set(normalized.map((n) => n.id));
+        this.history = normalized;
+
+        for (const cachedId of Array.from(this.draftsByNodeId.keys())) {
+          if (!validIds.has(cachedId)) this.draftsByNodeId.delete(cachedId);
+        }
+        for (const diffId of Array.from(this.expandedDiffNodeIds)) {
+          if (!validIds.has(diffId)) this.expandedDiffNodeIds.delete(diffId);
+        }
+        if (this.forkParentNodeId && !validIds.has(this.forkParentNodeId)) {
+          this.forkParentNodeId = null;
+        }
+
+        if (this.activeNodeId && validIds.has(this.activeNodeId)) {
+          const updatedActive = normalized.find((n) => n.id === this.activeNodeId) ?? null;
+          if (updatedActive && !this.resultDirty) {
+            this.resultTextDraft = updatedActive.output.composedText;
+          }
+        } else {
+          this.activeNodeId = null;
+          this.resultDirty = false;
+          const fallbackNode = normalized[normalized.length - 1] ?? null;
+          this.selectHistoryNode(fallbackNode?.id ?? null);
+        }
+      }
+
+      this.render();
+    } catch {
+      // 백그라운드 동기화 실패는 기존 메모리 상태를 보존
     }
   }
 
@@ -391,13 +520,28 @@ export class RemixPanelController {
     };
   }
 
-  /** 다른 창에서 커스텀 레시피 또는 레퍼런스 이미지가 변경되었을 때 최신 상태를 안전하게 동기화한다. */
+  /** 다른 창에서 리믹스 설정 · 커스텀 레시피 · 레퍼런스 이미지가 변경되었을 때 최신 상태를 안전하게 동기화한다. */
   async syncStorageChanges(opts: {
+    prefsChanged?: boolean;
     recipesChanged?: boolean;
     refImagesChanged?: boolean;
   }): Promise<void> {
     if (this.host.isDemoMode) return;
     let updated = false;
+    if (opts.prefsChanged) {
+      try {
+        const latestPrefs = await loadRemixPrefs();
+        const tabWasShown = this.prefs.showRemixTab;
+        this.prefs = latestPrefs;
+        this.syncTabVisibility();
+        if (tabWasShown && !this.prefs.showRemixTab) {
+          this.host.onTabHiddenWhileActive?.();
+        }
+        updated = true;
+      } catch {
+        // 동기화 실패는 기존 메모리 상태 유지
+      }
+    }
     if (opts.recipesChanged) {
       try {
         const prevActive = this.getActiveRecipe();
@@ -784,6 +928,7 @@ export class RemixPanelController {
     this.cards = [...this.cards, card];
     this.ensureSelectionEntry(card.id, selectedCount < MAX_REMIX_CARDS_PER_RUN);
     this.updateTabBadge();
+    this.notifyStoreChanged('cards');
     this.render();
     return card;
   }
@@ -897,15 +1042,20 @@ export class RemixPanelController {
 
   private syncTabVisibility(): void {
     const show = this.prefs.showRemixTab;
-    this.host.tabButton.classList.toggle('is-hidden', !show);
-    this.host.navTabsRoot.classList.toggle('has-remix-tab', show);
-    this.host.optShowRemixTab.checked = show;
+    this.host.tabButton?.classList.toggle('is-hidden', !show);
+    this.host.navTabsRoot?.classList.toggle('has-remix-tab', show);
+    if (this.host.optShowRemixTab) {
+      this.host.optShowRemixTab.checked = show;
+    }
   }
 
   private updateTabBadge(): void {
     const count = this.cards.length;
-    this.host.tabBadge.textContent = String(count);
-    this.host.tabBadge.classList.toggle('is-hidden', count === 0);
+    if (this.host.tabBadge) {
+      this.host.tabBadge.textContent = String(count);
+      this.host.tabBadge.classList.toggle('is-hidden', count === 0);
+    }
+    this.host.onCardsCountChange?.(count);
   }
 
   private async persistPrefs(): Promise<void> {
@@ -1264,6 +1414,7 @@ export class RemixPanelController {
         });
         await this.store.saveHistoryNode(committed.created);
         this.history = committed.nodes;
+        this.notifyStoreChanged('history');
         if (this.activeNodeId === nodeId && this.editDraftSeq === seqBefore) {
           this.draftsByNodeId.delete(nodeId);
           this.selectHistoryNode(committed.created.id);
@@ -1275,6 +1426,7 @@ export class RemixPanelController {
       const updatedNode: HistoryNode = { ...node, output: nextOutput };
       await this.store.saveHistoryNode(updatedNode);
       this.history = this.history.map((n) => (n.id === nodeId ? updatedNode : n));
+      this.notifyStoreChanged('history');
       // 저장 대기 중 사용자가 결과 textarea에 새 초안을 작성했다면 덮어쓰지 않고 보존한다.
       if (this.activeNodeId === nodeId && this.editDraftSeq === seqBefore) {
         this.draftsByNodeId.delete(nodeId);
@@ -1395,6 +1547,7 @@ export class RemixPanelController {
       if (seq !== this.runSeq) return;
       const hadUnsavedEdit = Boolean(this.activeNodeId && this.resultDirty);
       this.history = [...this.history, ...output.createdNodes];
+      this.notifyStoreChanged('history');
       if (this.forkParentNodeId === requestedForkParentId) {
         this.forkParentNodeId = null;
       }
@@ -1445,6 +1598,7 @@ export class RemixPanelController {
       this.history = [...this.history, created];
       this.resultDirty = false;
       this.selectHistoryNode(created.id);
+      this.notifyStoreChanged('history');
       this.host.onShowToast('수동 편집본을 새 히스토리 노드로 저장했습니다.');
       this.render();
       return created;
@@ -1491,6 +1645,7 @@ export class RemixPanelController {
       this.cards = [...this.cards, promoted];
       this.ensureSelectionEntry(promoted.id, selectedCount < MAX_REMIX_CARDS_PER_RUN);
       this.updateTabBadge();
+      this.notifyStoreChanged('cards');
       this.host.onShowToast('결과를 새 재료 카드로 승격했습니다.');
       this.render();
     } catch (err) {
@@ -1506,6 +1661,7 @@ export class RemixPanelController {
     this.cards = this.cards.filter((c) => c.id !== cardId);
     this.selectionMap.delete(cardId);
     this.updateTabBadge();
+    this.notifyStoreChanged('cards');
     this.render();
   }
 
@@ -1538,6 +1694,7 @@ export class RemixPanelController {
     if (this.forkParentNodeId && res.deletedIds.includes(this.forkParentNodeId)) {
       this.forkParentNodeId = null;
     }
+    this.notifyStoreChanged('history');
     this.render();
   }
 
@@ -1546,24 +1703,18 @@ export class RemixPanelController {
     if (!res.updated) return;
     this.history = res.nodes;
     await this.store.saveHistoryNode(res.updated);
+    this.notifyStoreChanged('history');
     this.render();
   }
 
-  private render(): void {
-    const root = this.host.container;
-    const isAdv = this.prefs.uiMode === 'advanced';
-    root.replaceChildren();
-
-    // 1. 상단 바: 레시피 프리셋 + 심플/고급 모드 토글 (+ 고급 모드 커스텀 레시피 관리 바)
-    root.appendChild(this.renderToolbar(isAdv));
-
+  private renderStatusAlerts(target: HTMLElement): void {
     // IndexedDB 연결 실패 시 임시 메모리 모드 경고
     if (!this.host.isDemoMode && this.store.isUsingMemoryFallback()) {
       const dbAlert = document.createElement('div');
       dbAlert.className = 'remix-vlm-alert';
       dbAlert.textContent =
-        '로컬 DB(IndexedDB)를 열지 못해 임시 메모리 모드로 동작 중입니다. 패널을 닫으면 리믹스 기록이 유지되지 않습니다.';
-      root.appendChild(dbAlert);
+        '로컬 DB(IndexedDB)를 열지 못해 임시 메모리 모드로 동작 중입니다. 창을 닫으면 리믹스 기록이 유지되지 않습니다.';
+      target.appendChild(dbAlert);
     }
 
     // VLM 미설정 경고
@@ -1578,20 +1729,67 @@ export class RemixPanelController {
       btn.textContent = 'VLM 설정 열기';
       btn.addEventListener('click', () => this.host.onOpenVlmSettings());
       alert.append(msg, btn);
-      root.appendChild(alert);
+      target.appendChild(alert);
+    }
+  }
+
+  private renderReferenceImagesCard(isAdv: boolean): HTMLElement {
+    const card = document.createElement('section');
+    card.className = 'remix-card remix-ref-card';
+    card.appendChild(this.renderReferenceImagesBlock(isAdv));
+    return card;
+  }
+
+  private render(): void {
+    const root = this.host.container;
+    const isAdv = this.prefs.uiMode === 'advanced';
+    const isWorkspace = this.layoutMode === 'workspace';
+    root.classList.toggle('is-workspace', isWorkspace);
+    root.replaceChildren();
+
+    if (isWorkspace) {
+      const topStack = document.createElement('div');
+      topStack.className = 'remix-ws-top';
+      topStack.appendChild(this.renderToolbar(isAdv));
+      this.renderStatusAlerts(topStack);
+      root.appendChild(topStack);
+
+      const grid = document.createElement('div');
+      grid.className = 'remix-ws-grid';
+
+      // 좌 컬럼: 재료 카드 보관함 + 멀티 레퍼런스 이미지
+      const colLeft = document.createElement('div');
+      colLeft.className = 'remix-ws-col remix-ws-col-left';
+      colLeft.append(
+        this.renderMaterialCardsSection(isAdv),
+        this.renderReferenceImagesCard(isAdv),
+      );
+
+      // 중 컬럼: 리믹스 설정 · 지시문 · 실행 + 결과 · 3안 탭 · 칩 드로어
+      const colCenter = document.createElement('div');
+      colCenter.className = 'remix-ws-col remix-ws-col-center';
+      colCenter.append(
+        this.renderRemixControlsSection(isAdv, false),
+        this.renderResultSection(isAdv),
+      );
+
+      // 우 컬럼: 분기 히스토리 트리 + 상세 Diff (항상 펼쳐진 전체 높이)
+      const colRight = document.createElement('div');
+      colRight.className = 'remix-ws-col remix-ws-col-right';
+      colRight.appendChild(this.renderHistorySection(isAdv, true));
+
+      grid.append(colLeft, colCenter, colRight);
+      root.appendChild(grid);
+      return;
     }
 
-    // 2. 재료 카드 보관함
+    // 사이드패널(420px) 기본 1컬럼 세로 스택
+    root.appendChild(this.renderToolbar(isAdv));
+    this.renderStatusAlerts(root);
     root.appendChild(this.renderMaterialCardsSection(isAdv));
-
-    // 3. 리믹스 설정 · 레퍼런스 이미지 · 지시문 · 실행
-    root.appendChild(this.renderRemixControlsSection(isAdv));
-
-    // 4. 결과 카드 (3안 비교 탭 · 편집 박스 · 칩 개별 토글 드로어)
+    root.appendChild(this.renderRemixControlsSection(isAdv, true));
     root.appendChild(this.renderResultSection(isAdv));
-
-    // 5. 히스토리 & 분기 트리 (+ 고급 상세 Diff)
-    root.appendChild(this.renderHistorySection(isAdv));
+    root.appendChild(this.renderHistorySection(isAdv, false));
   }
 
   private renderToolbar(isAdv: boolean): HTMLElement {
@@ -1656,6 +1854,16 @@ export class RemixPanelController {
     }
 
     bar.append(recipeWrap, modeToggle);
+    if (this.layoutMode === 'sidepanel' && this.host.onOpenFullPage) {
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'remix-expand-btn';
+      expandBtn.textContent = '↗ 넓게';
+      expandBtn.title = '새 탭에서 풀사이즈 3컬럼 워크스페이스로 넓게 보기';
+      expandBtn.setAttribute('aria-label', '새 탭에서 넓게 보기');
+      expandBtn.addEventListener('click', () => this.host.onOpenFullPage?.());
+      bar.appendChild(expandBtn);
+    }
     wrap.appendChild(bar);
 
     // 고급 모드 전용 커스텀 레시피 관리 바 (저장·수정·삭제·JSON Export/Import)
@@ -2177,7 +2385,7 @@ export class RemixPanelController {
     return box;
   }
 
-  private renderRemixControlsSection(isAdv: boolean): HTMLElement {
+  private renderRemixControlsSection(isAdv: boolean, includeRefBlock = true): HTMLElement {
     const section = document.createElement('section');
     section.className = 'remix-card';
 
@@ -2397,8 +2605,10 @@ export class RemixPanelController {
       section.appendChild(avoidLabel);
     }
 
-    // 멀티 레퍼런스 이미지 첨부 & 드롭존
-    section.appendChild(this.renderReferenceImagesBlock(isAdv));
+    // 멀티 레퍼런스 이미지 첨부 & 드롭존 (워크스페이스 모드에서는 좌 컬럼 독립 카드로 분리 표시)
+    if (includeRefBlock) {
+      section.appendChild(this.renderReferenceImagesBlock(isAdv));
+    }
 
     // Fork 기준 배너
     if (this.forkParentNodeId) {
@@ -2785,9 +2995,9 @@ export class RemixPanelController {
     }
   }
 
-  private renderHistorySection(isAdv: boolean): HTMLElement {
+  private renderHistorySection(isAdv: boolean, alwaysExpanded = false): HTMLElement {
     const section = document.createElement('section');
-    section.className = 'remix-card';
+    section.className = 'remix-card remix-history-card';
 
     const head = document.createElement('div');
     head.className = 'remix-card-head';
@@ -2795,7 +3005,7 @@ export class RemixPanelController {
     const title = document.createElement('div');
     title.className = 'remix-card-title';
 
-    if (!isAdv) {
+    if (!isAdv && !alwaysExpanded) {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'fold-head-btn';
@@ -2807,6 +3017,12 @@ export class RemixPanelController {
       head.appendChild(toggleBtn);
       section.appendChild(head);
       if (!this.simpleHistoryOpen) return section;
+    } else if (!isAdv && alwaysExpanded) {
+      const lbl = document.createElement('span');
+      lbl.textContent = `최근 리믹스 기록 (${this.history.length})`;
+      title.appendChild(lbl);
+      head.appendChild(title);
+      section.appendChild(head);
     } else {
       const lbl = document.createElement('span');
       lbl.textContent = `분기 히스토리 트리 (${this.history.length})`;
