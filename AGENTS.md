@@ -35,6 +35,7 @@ npm.cmd run build
 
 - UI/레이아웃 변경 시 `dist/sidepanel/sidepanel.html?demo=1` (420×860) 캡처를 직접 열어 시각 확인 후 완료로 보고한다.
 - 릴리스 패키징 시 `npm.cmd run release:pack`으로 ZIP·`latest.json`·`.sha256`를 생성한다.
+- 새 버전 릴리스 완료 후 로컬 안내 설정(`.local/release-notify.md`, git 미추적)이 존재하면, 해당 채널에 패치노트 공지 댓글을 올릴지 사용자에게 먼저 제안한다(확인 후 발송).
 
 ## 4. Git 및 컨텍스트 운영
 
