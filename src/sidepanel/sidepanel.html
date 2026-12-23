@@ -416,461 +416,572 @@
         </div>
       </section>
 
-      <!-- 3. 모델 · 설정 패널 -->
+      <!-- 3. 모델 · 설정 패널 (시안 A: 상단 Sticky 4단 서브탭 분리) -->
       <section id="panel-model" class="panel-view">
-        <section class="card">
-          <div class="section-head">
-            <h2>1. 내장 프리셋 모델 (WD14 v3)</h2>
-            <span id="loaded-model-pill" class="pill pill-muted">미로드</span>
-          </div>
-          <p class="help-text">
-            <strong>dist/models/</strong> 동봉 파일을 우선 감지하며, 없으면 공식 Hugging Face에서 1회 받아
-            브라우저(OPFS)에 영구 캐시합니다.
-          </p>
-
-          <div class="field">
-            <label for="select-preset">모델 선택</label>
-            <select id="select-preset"></select>
-          </div>
-
-          <div id="preset-status-line" class="preset-status">상태 확인 중...</div>
-
-          <div id="download-progress-wrap" class="progress-wrap is-hidden">
-            <div class="progress-track">
-              <div id="download-progress-bar" class="progress-bar"></div>
-            </div>
-            <div class="progress-meta">
-              <span id="download-progress-text">준비 중...</span>
-              <button id="btn-cancel-download" type="button" class="link-btn danger-text">
-                취소
-              </button>
-            </div>
-          </div>
-
-          <div class="btn-row">
-            <button id="btn-load-preset" type="button" class="btn btn-primary">
-              모델 불러오기 / 다운로드
+        <div class="model-subtab-bar-wrap">
+          <div class="model-subtab-bar" role="tablist" aria-label="모델 및 설정 세부 탭">
+            <button
+              id="subtab-btn-ai"
+              type="button"
+              class="model-subtab-btn is-active"
+              role="tab"
+              aria-selected="true"
+              aria-controls="model-subpanel-ai"
+              data-model-subtab="ai"
+            >
+              <span>AI 모델</span>
+              <span id="subtab-dot-ai" class="subtab-dot subtab-dot-ok is-hidden" aria-hidden="true"></span>
             </button>
-            <button id="btn-delete-cache" type="button" class="btn btn-ghost">
-              캐시 삭제
+            <button
+              id="subtab-btn-vlm"
+              type="button"
+              class="model-subtab-btn"
+              role="tab"
+              aria-selected="false"
+              aria-controls="model-subpanel-vlm"
+              data-model-subtab="vlm"
+              data-accent="vlm"
+            >
+              <span>VLM</span>
+              <span id="subtab-dot-vlm" class="subtab-dot subtab-dot-vlm is-hidden" aria-hidden="true"></span>
+            </button>
+            <button
+              id="subtab-btn-prefs"
+              type="button"
+              class="model-subtab-btn"
+              role="tab"
+              aria-selected="false"
+              aria-controls="model-subpanel-prefs"
+              data-model-subtab="prefs"
+            >
+              <span>태그·화면</span>
+            </button>
+            <button
+              id="subtab-btn-integrations"
+              type="button"
+              class="model-subtab-btn"
+              role="tab"
+              aria-selected="false"
+              aria-controls="model-subpanel-integrations"
+              data-model-subtab="integrations"
+            >
+              <span>연동·정보</span>
+              <span id="subtab-dot-update" class="subtab-dot subtab-dot-update is-hidden" aria-hidden="true"></span>
             </button>
           </div>
+        </div>
 
-          <div class="field field-inline">
-            <label for="select-backend">추론 가속</label>
-            <select id="select-backend">
-              <option value="auto">자동 (WebGPU 우선 → WASM 폴백)</option>
-              <option value="webgpu">WebGPU 우선</option>
-              <option value="wasm">WASM (CPU) 강제</option>
-            </select>
-          </div>
-        </section>
-
-        <section class="card">
-          <h2>2. 로컬 커스텀 모델 직접 로드</h2>
-          <p class="help-text">
-            오프라인 PC나 FP16 변환본·커스텀 ONNX 태거를 파일 선택으로 즉시 로드합니다.
-          </p>
-          <div class="field">
-            <label for="input-local-onnx">ONNX 모델 파일 (.onnx)</label>
-            <input id="input-local-onnx" type="file" accept=".onnx" />
-          </div>
-          <div class="field">
-            <label for="input-local-csv">태그 목록 파일 (selected_tags.csv)</label>
-            <input id="input-local-csv" type="file" accept=".csv" />
-          </div>
-          <div class="field field-inline">
-            <label for="select-custom-preprocess">전처리 프로필</label>
-            <select id="select-custom-preprocess">
-              <option value="wd14-bgr-448">WD14 (448×448 흰색 패딩 · BGR 0~255)</option>
-              <option value="imagenet-rgb-448">ImageNet RGB (448×448 정규화)</option>
-              <option value="imagenet-rgb-512">ImageNet RGB (512×512 정규화)</option>
-            </select>
-          </div>
-          <button id="btn-load-local" type="button" class="btn btn-ghost">
-            로컬 모델 메모리에 로드
-          </button>
-        </section>
-
-        <section class="card">
-          <h2>3. 블랙리스트 태그 (복사 자동 제외)</h2>
-          <p class="help-text">
-            쉼표 또는 줄바꿈으로 구분하세요. 태그 칩의 × 버튼을 눌러서도 즉시 추가할 수 있습니다.
-          </p>
-          <textarea
-            id="textarea-blacklist"
-            rows="4"
-            placeholder="예: watermark, signature, lowres, jpeg_artifacts"
-          ></textarea>
-          <div class="btn-row">
-            <button id="btn-save-blacklist" type="button" class="btn btn-primary btn-sm">
-              블랙리스트 저장
-            </button>
-            <span id="blacklist-count" class="meta-muted">0개 등록됨</span>
-          </div>
-        </section>
-
-        <section id="font-settings-card" class="card">
-          <div class="section-head">
-            <h2>4. 화면 · 글꼴 크기</h2>
-            <span class="pill pill-ai">즉시 반영</span>
-          </div>
-          <p class="help-text">
-            사이드패널 전체 UI 글자 크기와 복사 프롬프트 창의 글꼴 크기를 조절합니다. 변경 즉시
-            반영되며 브라우저에 자동 저장됩니다.
-          </p>
-
-          <div class="font-setting-block">
-            <div class="font-setting-head">
-              <span class="font-setting-label">전체 UI 글자 크기</span>
-              <span id="ui-font-scale-meta" class="font-setting-meta">표준 (100%)</span>
-            </div>
-            <div class="font-stepper">
-              <button
-                id="btn-ui-font-dec"
-                type="button"
-                class="font-step-btn"
-                title="전체 UI 글자 크기 5% 축소"
-                aria-label="전체 UI 글자 크기 축소"
-              >
-                −
-              </button>
-              <button
-                id="btn-ui-font-reset"
-                type="button"
-                class="font-step-val"
-                title="클릭하여 표준(100%)으로 초기화"
-              >
-                100%
-              </button>
-              <button
-                id="btn-ui-font-inc"
-                type="button"
-                class="font-step-btn"
-                title="전체 UI 글자 크기 5% 확대"
-                aria-label="전체 UI 글자 크기 확대"
-              >
-                +
-              </button>
-            </div>
-          </div>
-
-          <div class="font-setting-block">
-            <div class="font-setting-head">
-              <span class="font-setting-label">복사 프롬프트 글자 크기</span>
-              <span id="prompt-font-size-meta" class="font-setting-meta">
-                Pretendard 400 · 줄간격 1.42 · UI 연동
-              </span>
-            </div>
-            <div class="font-stepper">
-              <button
-                id="btn-prompt-font-dec"
-                type="button"
-                class="font-step-btn"
-                title="프롬프트 글자 크기 0.5px 축소"
-                aria-label="복사 프롬프트 글자 크기 축소"
-              >
-                −
-              </button>
-              <button
-                id="btn-prompt-font-reset"
-                type="button"
-                class="font-step-val"
-                title="클릭하여 UI 배율 자동 연동(기본 12.5px)으로 복원"
-              >
-                12.5px (연동)
-              </button>
-              <button
-                id="btn-prompt-font-inc"
-                type="button"
-                class="font-step-btn"
-                title="프롬프트 글자 크기 0.5px 확대"
-                aria-label="복사 프롬프트 글자 크기 확대"
-              >
-                +
-              </button>
-            </div>
-            <div class="copy-preview font-mini-preview" aria-label="복사 프롬프트 글꼴 크기 미리보기">
-              <div class="preview-row">
-                <span class="preview-seg font-mini-seg-apparel">1girl, solo, bodysuit, white jacket, bare shoulders,</span>
+        <div id="model-subtab-body" class="model-subtab-body">
+          <!-- 서브탭 1: AI 모델 -->
+          <div
+            id="model-subpanel-ai"
+            class="model-subpanel is-active"
+            role="tabpanel"
+            aria-labelledby="subtab-btn-ai"
+          >
+            <section id="preset-model-card" class="card">
+              <div class="section-head">
+                <h2>내장 프리셋 모델 (WD14 v3)</h2>
+                <span id="loaded-model-pill" class="pill pill-muted">미로드</span>
               </div>
-              <div class="preview-row">
-                <span class="preview-seg font-mini-seg-vlm">0.8::The cropped outer layer features a raised hood collar. ::</span>
+              <p class="help-text">
+                <strong>dist/models/</strong> 동봉 파일을 우선 감지하며, 없으면 공식 Hugging Face에서 1회 받아
+                브라우저(OPFS)에 영구 캐시합니다.
+              </p>
+
+              <div class="field">
+                <label for="select-preset">모델 선택</label>
+                <select id="select-preset"></select>
               </div>
-            </div>
-          </div>
-        </section>
 
-        <section class="card">
-          <h2>5. 출력 포맷 (고급)</h2>
-          <p class="help-text">
-            AI 이미지 생성 모델 표준값(쉼표 구분 · 마지막 쉼표 · 밑줄→공백)이 기본 적용됩니다.
-            특수 용도에서만 변경하세요. (괄호 이스케이프·카테고리 줄바꿈은 태그 결과 탭에서 바로
-            전환할 수 있습니다.)
-          </p>
-          <div class="advanced-format-row">
-            <label class="toggle-chip">
-              <input id="opt-comma" type="checkbox" checked />
-              <span>쉼표 구분 (, )</span>
-            </label>
-            <label
-              id="wrap-trailing-comma"
-              class="toggle-chip"
-              title="프롬프트 중간에 바로 붙여넣을 수 있도록 마지막 태그 끝에 쉼표(,)를 붙입니다"
-            >
-              <input id="opt-trailing-comma" type="checkbox" checked />
-              <span>마지막 쉼표 추가 (끝에 ,)</span>
-            </label>
-            <label class="toggle-chip">
-              <input id="opt-underscore" type="checkbox" checked />
-              <span>밑줄 → 공백 (_ → 공백)</span>
-            </label>
-            <label
-              class="toggle-chip"
-              title="오프라인 Booru 한글 사전에 없는 희귀 일반 태그를 온라인으로 보조 번역해 로컬 캐시에 저장합니다"
-            >
-              <input id="opt-online-tag-translate" type="checkbox" checked />
-              <span>미등록 단부루 태그 온라인 자동 번역 (로컬 캐시)</span>
-            </label>
-          </div>
-        </section>
+              <div id="preset-status-line" class="preset-status">상태 확인 중...</div>
 
-        <section class="card">
-          <h2>6. Booru 퀵 복사 · 검색 편의 · 우클릭 메뉴</h2>
-          <p class="help-text">
-            Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
-            아래에 원클릭 태그 복사 버튼을 표시하고, Gelbooru 검색 화면에 등급·정렬·점수 퀵 필터
-            바를 제공합니다.
-          </p>
-          <div class="advanced-format-row">
-            <label class="toggle-chip">
-              <input id="opt-page-quick-copy" type="checkbox" checked />
-              <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
-            </label>
-            <label class="toggle-chip">
-              <input id="opt-gelbooru-search-bar" type="checkbox" checked />
-              <span>Gelbooru 검색 퀵 필터 바 표시</span>
-            </label>
-          </div>
-          <div class="field field-inline">
-            <label for="select-context-menu-mode">이미지 우클릭 컨텍스트 메뉴</label>
-            <select id="select-context-menu-mode">
-              <option value="quick-copy">태그 바로 복사만 표시 — 메인 메뉴 1뎁스 (추천)</option>
-              <option value="sidepanel">사이드 패널 상세 추출만 표시 — 메인 메뉴 1뎁스</option>
-              <option value="both">둘 다 표시 — 하위 메뉴(Booru Tag Extractor &gt;)</option>
-            </select>
-          </div>
-          <p class="help-text help-text-compact">
-            Chrome 정책상 이미지 우클릭 항목이 1개일 때만 메인 메뉴에 바로 뜨며, 2개 이상이면 하위
-            메뉴로 묶입니다.
-          </p>
-        </section>
+              <div id="download-progress-wrap" class="progress-wrap is-hidden">
+                <div class="progress-track">
+                  <div id="download-progress-bar" class="progress-bar"></div>
+                </div>
+                <div class="progress-meta">
+                  <span id="download-progress-text">준비 중...</span>
+                  <button id="btn-cancel-download" type="button" class="link-btn danger-text">
+                    취소
+                  </button>
+                </div>
+              </div>
 
-        <section id="vlm-settings-card" class="card">
-          <div class="section-head">
-            <h2>7. VLM 심층 보강 (NAI v5 자연어 · 선택)</h2>
-            <span id="vlm-config-pill" class="pill pill-muted">미설정</span>
-          </div>
-          <p class="help-text">
-            기존 태그를 근거로 삼아 태그만으로 잡기 어려운 재질·조명·손동작·표정·배경 디테일을 NAI
-            v5 자연어로 보강합니다. API 키는 이 브라우저 로컬 저장소에만 별도 보관됩니다.
-          </p>
+              <div class="btn-row">
+                <button id="btn-load-preset" type="button" class="btn btn-primary">
+                  모델 불러오기 / 다운로드
+                </button>
+                <button id="btn-delete-cache" type="button" class="btn btn-ghost">
+                  캐시 삭제
+                </button>
+              </div>
 
-          <div class="field">
-            <label for="select-vlm-provider">활성 VLM 백엔드 (프로바이더별 설정 자동 보존)</label>
-            <select id="select-vlm-provider"></select>
-          </div>
-          <p id="vlm-provider-desc" class="help-text help-text-compact"></p>
+              <div class="field field-inline">
+                <label for="select-backend">추론 가속</label>
+                <select id="select-backend">
+                  <option value="auto">자동 (WebGPU 우선 → WASM 폴백)</option>
+                  <option value="webgpu">WebGPU 우선</option>
+                  <option value="wasm">WASM (CPU) 강제</option>
+                </select>
+              </div>
+            </section>
 
-          <div class="field">
-            <label for="input-vlm-base-url">API Base URL</label>
-            <input
-              id="input-vlm-base-url"
-              type="url"
-              spellcheck="false"
-              placeholder="https://... 또는 http://localhost:11434/v1"
-            />
-          </div>
-          <p id="vlm-http-warn" class="vlm-inline-warn is-hidden">
-            주의: 원격 서버에 암호화되지 않은 http:// 연결을 사용 중입니다. API 키 전송 시 https://
-            사용을 권장합니다.
-          </p>
-
-          <div class="field">
-            <label for="input-vlm-model">모델 ID</label>
-            <div class="input-with-btn">
-              <input
-                id="input-vlm-model"
-                type="text"
-                spellcheck="false"
-                placeholder="모델 ID 입력"
-              />
-              <button id="btn-vlm-fetch-models" type="button" class="btn btn-ghost btn-sm">
-                목록 조회
-              </button>
-            </div>
-            <select id="select-vlm-model-list" class="is-hidden" aria-label="조회된 모델 선택"></select>
-          </div>
-
-          <div class="field">
-            <label id="label-vlm-api-key" for="input-vlm-api-key">API 키</label>
-            <div class="input-with-btn">
-              <input
-                id="input-vlm-api-key"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="API 키 입력"
-              />
-              <button id="btn-vlm-toggle-key" type="button" class="btn btn-ghost btn-sm">
-                보기
-              </button>
-              <button id="btn-vlm-clear-key" type="button" class="btn btn-ghost btn-sm danger-text">
-                삭제
-              </button>
-            </div>
-          </div>
-
-          <div class="btn-row">
-            <button id="btn-vlm-save" type="button" class="btn btn-primary btn-sm">
-              VLM 설정 저장
-            </button>
-            <button id="btn-vlm-test" type="button" class="btn btn-ghost btn-sm">
-              연결 테스트
-            </button>
-          </div>
-          <div id="vlm-test-status" class="preset-status is-hidden"></div>
-
-          <div class="vlm-divider"></div>
-
-          <div class="vlm-options-grid">
-            <div class="field">
-              <label for="select-vlm-style">자연어 문체</label>
-              <select id="select-vlm-style">
-                <option value="phrases">간결한 구문형 (추천)</option>
-                <option value="sentences">자연어 문장형</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="select-vlm-depth">보강 강도</label>
-              <select id="select-vlm-depth">
-                <option value="concise">간결 (2~4개)</option>
-                <option value="standard">표준 (4~7개 · 추천)</option>
-                <option value="detailed">심층 (7~12개)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="vlm-options-grid">
-            <div class="field">
-              <label for="select-vlm-max-dim">전송 최대 해상도</label>
-              <select id="select-vlm-max-dim">
-                <option value="768">768px (빠름 · 절약)</option>
-                <option value="1024">1024px (균형 · 추천)</option>
-                <option value="1536">1536px (고세부 디테일)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="select-vlm-reasoning">추론 강도 (Reasoning)</label>
-              <select id="select-vlm-reasoning">
-                <option value="auto">자동 (모델 기본값)</option>
-                <option value="low">낮음 (low · 빠름/절약)</option>
-                <option value="medium">보통 (medium · 균형)</option>
-                <option value="high">높음 (high · 심층)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="field">
-            <div class="vlm-setting-weight-head">
-              <label for="slider-vlm-weight-setting">기본 전체 가중치 (V5 보강 블록)</label>
-              <span id="vlm-weight-syntax-hint" class="meta-muted">1.0 · 원본 그대로</span>
-            </div>
-            <div class="vlm-weight-bar vlm-weight-bar-setting">
+            <section id="local-model-card" class="card local-model-card">
               <button
-                id="btn-vlm-weight-setting-dec"
+                id="btn-fold-local-model"
                 type="button"
-                class="vlm-step-btn"
-                title="가중치 0.1 감소"
-                aria-label="기본 가중치 0.1 감소"
+                class="fold-head-btn"
+                aria-expanded="false"
+                aria-controls="local-model-body"
               >
-                −
+                <span class="fold-head-left">
+                  <span id="icon-fold-local-model" class="fold-chevron" aria-hidden="true">▸</span>
+                  <span>로컬 커스텀 모델 (.onnx / .csv)</span>
+                </span>
+                <span class="pill pill-muted">오프라인·고급</span>
               </button>
-              <input
-                id="slider-vlm-weight-setting"
-                type="range"
-                min="0.1"
-                max="2.0"
-                step="0.1"
-                value="1.0"
-                aria-label="V5 보강 기본 전체 가중치"
-              />
-              <button
-                id="btn-vlm-weight-setting-inc"
-                type="button"
-                class="vlm-step-btn"
-                title="가중치 0.1 증가"
-                aria-label="기본 가중치 0.1 증가"
-              >
-                +
-              </button>
-              <span id="val-vlm-weight-setting" class="vlm-weight-val">1.0</span>
-              <button
-                id="btn-vlm-weight-setting-reset"
-                type="button"
-                class="vlm-reset-btn"
-                title="기본값 1.0으로 초기화"
-                disabled
-              >
-                기본
-              </button>
-            </div>
+              <p id="local-model-collapsed-hint" class="help-text help-text-compact">
+                오프라인 PC나 FP16 변환본·커스텀 ONNX 태거를 직접 불러올 때 펼쳐서 사용하세요.
+              </p>
+              <div id="local-model-body" class="local-model-body is-hidden">
+                <p class="help-text">
+                  오프라인 PC나 FP16 변환본·커스텀 ONNX 태거를 파일 선택으로 즉시 로드합니다.
+                </p>
+                <div class="field">
+                  <label for="input-local-onnx">ONNX 모델 파일 (.onnx)</label>
+                  <input id="input-local-onnx" type="file" accept=".onnx" />
+                </div>
+                <div class="field">
+                  <label for="input-local-csv">태그 목록 파일 (selected_tags.csv)</label>
+                  <input id="input-local-csv" type="file" accept=".csv" />
+                </div>
+                <div class="field field-inline">
+                  <label for="select-custom-preprocess">전처리 프로필</label>
+                  <select id="select-custom-preprocess">
+                    <option value="wd14-bgr-448">WD14 (448×448 흰색 패딩 · BGR 0~255)</option>
+                    <option value="imagenet-rgb-448">ImageNet RGB (448×448 정규화)</option>
+                    <option value="imagenet-rgb-512">ImageNet RGB (512×512 정규화)</option>
+                  </select>
+                </div>
+                <div class="btn-row">
+                  <button id="btn-load-local" type="button" class="btn btn-ghost">
+                    로컬 모델 메모리에 로드
+                  </button>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <div class="field">
-            <label
-              class="toggle-chip"
-              title="V5 보강 JSON 응답에 자연스러운 한국어 번역(ko)을 함께 받습니다 (추가 API 호출 없음)"
-            >
-              <input id="opt-vlm-include-ko" type="checkbox" checked />
-              <span>V5 보강 생성 시 한글 번역 함께 수신 (추가 호출 없음)</span>
-            </label>
+          <!-- 서브탭 2: VLM 보강 (연결 설정 / 보강 생성 옵션 2카드 분리) -->
+          <div
+            id="model-subpanel-vlm"
+            class="model-subpanel"
+            role="tabpanel"
+            aria-labelledby="subtab-btn-vlm"
+          >
+            <section id="vlm-settings-card" class="card">
+              <div class="section-head">
+                <h2>VLM 연결 설정 (NAI v5 자연어 · 선택)</h2>
+                <span id="vlm-config-pill" class="pill pill-muted">미설정</span>
+              </div>
+              <p class="help-text">
+                기존 태그를 근거로 삼아 태그만으로 잡기 어려운 재질·조명·손동작·표정·배경 디테일을 NAI
+                v5 자연어로 보강합니다. API 키는 이 브라우저 로컬 저장소에만 별도 보관됩니다.
+              </p>
+
+              <div class="field">
+                <label for="select-vlm-provider">활성 VLM 백엔드 (프로바이더별 설정 자동 보존)</label>
+                <select id="select-vlm-provider"></select>
+              </div>
+              <p id="vlm-provider-desc" class="help-text help-text-compact"></p>
+
+              <div class="field">
+                <label for="input-vlm-base-url">API Base URL</label>
+                <input
+                  id="input-vlm-base-url"
+                  type="url"
+                  spellcheck="false"
+                  placeholder="https://... 또는 http://localhost:11434/v1"
+                />
+              </div>
+              <p id="vlm-http-warn" class="vlm-inline-warn is-hidden">
+                주의: 원격 서버에 암호화되지 않은 http:// 연결을 사용 중입니다. API 키 전송 시 https://
+                사용을 권장합니다.
+              </p>
+
+              <div class="field">
+                <label for="input-vlm-model">모델 ID</label>
+                <div class="input-with-btn">
+                  <input
+                    id="input-vlm-model"
+                    type="text"
+                    spellcheck="false"
+                    placeholder="모델 ID 입력"
+                  />
+                  <button id="btn-vlm-fetch-models" type="button" class="btn btn-ghost btn-sm">
+                    목록 조회
+                  </button>
+                </div>
+                <select id="select-vlm-model-list" class="is-hidden" aria-label="조회된 모델 선택"></select>
+              </div>
+
+              <div class="field">
+                <label id="label-vlm-api-key" for="input-vlm-api-key">API 키</label>
+                <div class="input-with-btn">
+                  <input
+                    id="input-vlm-api-key"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="API 키 입력"
+                  />
+                  <button id="btn-vlm-toggle-key" type="button" class="btn btn-ghost btn-sm">
+                    보기
+                  </button>
+                  <button id="btn-vlm-clear-key" type="button" class="btn btn-ghost btn-sm danger-text">
+                    삭제
+                  </button>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button id="btn-vlm-save" type="button" class="btn btn-primary btn-sm">
+                  VLM 설정 저장
+                </button>
+                <button id="btn-vlm-test" type="button" class="btn btn-ghost btn-sm">
+                  연결 테스트
+                </button>
+              </div>
+              <div id="vlm-test-status" class="preset-status is-hidden"></div>
+            </section>
+
+            <section id="vlm-options-card" class="card">
+              <div class="section-head">
+                <h2>V5 보강 생성 옵션</h2>
+                <span class="pill pill-muted">문체 · 강도 · 가중치</span>
+              </div>
+
+              <div class="vlm-options-grid">
+                <div class="field">
+                  <label for="select-vlm-style">자연어 문체</label>
+                  <select id="select-vlm-style">
+                    <option value="phrases">간결한 구문형 (추천)</option>
+                    <option value="sentences">자연어 문장형</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="select-vlm-depth">보강 강도</label>
+                  <select id="select-vlm-depth">
+                    <option value="concise">간결 (2~4개)</option>
+                    <option value="standard">표준 (4~7개 · 추천)</option>
+                    <option value="detailed">심층 (7~12개)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="vlm-options-grid">
+                <div class="field">
+                  <label for="select-vlm-max-dim">전송 최대 해상도</label>
+                  <select id="select-vlm-max-dim">
+                    <option value="768">768px (빠름 · 절약)</option>
+                    <option value="1024">1024px (균형 · 추천)</option>
+                    <option value="1536">1536px (고세부 디테일)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="select-vlm-reasoning">추론 강도 (Reasoning)</label>
+                  <select id="select-vlm-reasoning">
+                    <option value="auto">자동 (모델 기본값)</option>
+                    <option value="low">낮음 (low · 빠름/절약)</option>
+                    <option value="medium">보통 (medium · 균형)</option>
+                    <option value="high">높음 (high · 심층)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <div class="vlm-setting-weight-head">
+                  <label for="slider-vlm-weight-setting">기본 전체 가중치 (V5 보강 블록)</label>
+                  <span id="vlm-weight-syntax-hint" class="meta-muted">1.0 · 원본 그대로</span>
+                </div>
+                <div class="vlm-weight-bar vlm-weight-bar-setting">
+                  <button
+                    id="btn-vlm-weight-setting-dec"
+                    type="button"
+                    class="vlm-step-btn"
+                    title="가중치 0.1 감소"
+                    aria-label="기본 가중치 0.1 감소"
+                  >
+                    −
+                  </button>
+                  <input
+                    id="slider-vlm-weight-setting"
+                    type="range"
+                    min="0.1"
+                    max="2.0"
+                    step="0.1"
+                    value="1.0"
+                    aria-label="V5 보강 기본 전체 가중치"
+                  />
+                  <button
+                    id="btn-vlm-weight-setting-inc"
+                    type="button"
+                    class="vlm-step-btn"
+                    title="가중치 0.1 증가"
+                    aria-label="기본 가중치 0.1 증가"
+                  >
+                    +
+                  </button>
+                  <span id="val-vlm-weight-setting" class="vlm-weight-val">1.0</span>
+                  <button
+                    id="btn-vlm-weight-setting-reset"
+                    type="button"
+                    class="vlm-reset-btn"
+                    title="기본값 1.0으로 초기화"
+                    disabled
+                  >
+                    기본
+                  </button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label
+                  class="toggle-chip"
+                  title="V5 보강 JSON 응답에 자연스러운 한국어 번역(ko)을 함께 받습니다 (추가 API 호출 없음)"
+                >
+                  <input id="opt-vlm-include-ko" type="checkbox" checked />
+                  <span>V5 보강 생성 시 한글 번역 함께 수신 (추가 호출 없음)</span>
+                </label>
+              </div>
+
+              <div class="field">
+                <label for="textarea-vlm-custom">추가 지시문 (선택 · 최대 600자)</label>
+                <textarea
+                  id="textarea-vlm-custom"
+                  rows="2"
+                  maxlength="600"
+                  placeholder="예: 의상 원단 질감, 반사광, 손가락 위치 디테일에 특히 집중해 줘"
+                ></textarea>
+              </div>
+
+              <p id="vlm-fallback-hint" class="help-text help-text-compact"></p>
+            </section>
           </div>
 
-          <div class="field">
-            <label for="textarea-vlm-custom">추가 지시문 (선택 · 최대 600자)</label>
-            <textarea
-              id="textarea-vlm-custom"
-              rows="2"
-              maxlength="600"
-              placeholder="예: 의상 원단 질감, 반사광, 손가락 위치 디테일에 특히 집중해 줘"
-            ></textarea>
+          <!-- 서브탭 3: 태그·화면 -->
+          <div
+            id="model-subpanel-prefs"
+            class="model-subpanel"
+            role="tabpanel"
+            aria-labelledby="subtab-btn-prefs"
+          >
+            <section id="font-settings-card" class="card">
+              <div class="section-head">
+                <h2>화면 · 글꼴 크기</h2>
+                <span class="pill pill-ai">즉시 반영</span>
+              </div>
+              <p class="help-text">
+                사이드패널 전체 UI 글자 크기와 복사 프롬프트 창의 글꼴 크기를 조절합니다. 변경 즉시
+                반영되며 브라우저에 자동 저장됩니다.
+              </p>
+
+              <div class="font-setting-block">
+                <div class="font-setting-head">
+                  <span class="font-setting-label">전체 UI 글자 크기</span>
+                  <span id="ui-font-scale-meta" class="font-setting-meta">표준 (100%)</span>
+                </div>
+                <div class="font-stepper">
+                  <button
+                    id="btn-ui-font-dec"
+                    type="button"
+                    class="font-step-btn"
+                    title="전체 UI 글자 크기 5% 축소"
+                    aria-label="전체 UI 글자 크기 축소"
+                  >
+                    −
+                  </button>
+                  <button
+                    id="btn-ui-font-reset"
+                    type="button"
+                    class="font-step-val"
+                    title="클릭하여 표준(100%)으로 초기화"
+                  >
+                    100%
+                  </button>
+                  <button
+                    id="btn-ui-font-inc"
+                    type="button"
+                    class="font-step-btn"
+                    title="전체 UI 글자 크기 5% 확대"
+                    aria-label="전체 UI 글자 크기 확대"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div class="font-setting-block">
+                <div class="font-setting-head">
+                  <span class="font-setting-label">복사 프롬프트 글자 크기</span>
+                  <span id="prompt-font-size-meta" class="font-setting-meta">
+                    Pretendard 400 · 줄간격 1.42 · UI 연동
+                  </span>
+                </div>
+                <div class="font-stepper">
+                  <button
+                    id="btn-prompt-font-dec"
+                    type="button"
+                    class="font-step-btn"
+                    title="프롬프트 글자 크기 0.5px 축소"
+                    aria-label="복사 프롬프트 글자 크기 축소"
+                  >
+                    −
+                  </button>
+                  <button
+                    id="btn-prompt-font-reset"
+                    type="button"
+                    class="font-step-val"
+                    title="클릭하여 UI 배율 자동 연동(기본 12.5px)으로 복원"
+                  >
+                    12.5px (연동)
+                  </button>
+                  <button
+                    id="btn-prompt-font-inc"
+                    type="button"
+                    class="font-step-btn"
+                    title="프롬프트 글자 크기 0.5px 확대"
+                    aria-label="복사 프롬프트 글자 크기 확대"
+                  >
+                    +
+                  </button>
+                </div>
+                <div class="copy-preview font-mini-preview" aria-label="복사 프롬프트 글꼴 크기 미리보기">
+                  <div class="preview-row">
+                    <span class="preview-seg font-mini-seg-apparel">1girl, solo, bodysuit, white jacket, bare shoulders,</span>
+                  </div>
+                  <div class="preview-row">
+                    <span class="preview-seg font-mini-seg-vlm">0.8::The cropped outer layer features a raised hood collar. ::</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section id="blacklist-card" class="card">
+              <h2>블랙리스트 태그 (복사 자동 제외)</h2>
+              <p class="help-text">
+                쉼표 또는 줄바꿈으로 구분하세요. 태그 칩의 × 버튼을 눌러서도 즉시 추가할 수 있습니다.
+              </p>
+              <textarea
+                id="textarea-blacklist"
+                rows="4"
+                placeholder="예: watermark, signature, lowres, jpeg_artifacts"
+              ></textarea>
+              <div class="btn-row">
+                <button id="btn-save-blacklist" type="button" class="btn btn-primary btn-sm">
+                  블랙리스트 저장
+                </button>
+                <span id="blacklist-count" class="meta-muted">0개 등록됨</span>
+              </div>
+            </section>
+
+            <section id="output-format-card" class="card">
+              <h2>출력 포맷 (고급)</h2>
+              <p class="help-text">
+                AI 이미지 생성 모델 표준값(쉼표 구분 · 마지막 쉼표 · 밑줄→공백)이 기본 적용됩니다.
+                특수 용도에서만 변경하세요. (괄호 이스케이프·카테고리 줄바꿈은 태그 결과 탭에서 바로
+                전환할 수 있습니다.)
+              </p>
+              <div class="advanced-format-row">
+                <label class="toggle-chip">
+                  <input id="opt-comma" type="checkbox" checked />
+                  <span>쉼표 구분 (, )</span>
+                </label>
+                <label
+                  id="wrap-trailing-comma"
+                  class="toggle-chip"
+                  title="프롬프트 중간에 바로 붙여넣을 수 있도록 마지막 태그 끝에 쉼표(,)를 붙입니다"
+                >
+                  <input id="opt-trailing-comma" type="checkbox" checked />
+                  <span>마지막 쉼표 추가 (끝에 ,)</span>
+                </label>
+                <label class="toggle-chip">
+                  <input id="opt-underscore" type="checkbox" checked />
+                  <span>밑줄 → 공백 (_ → 공백)</span>
+                </label>
+                <label
+                  class="toggle-chip"
+                  title="오프라인 Booru 한글 사전에 없는 희귀 일반 태그를 온라인으로 보조 번역해 로컬 캐시에 저장합니다"
+                >
+                  <input id="opt-online-tag-translate" type="checkbox" checked />
+                  <span>미등록 단부루 태그 온라인 자동 번역 (로컬 캐시)</span>
+                </label>
+              </div>
+            </section>
           </div>
 
-          <p id="vlm-fallback-hint" class="help-text help-text-compact"></p>
-        </section>
+          <!-- 서브탭 4: 연동·정보 -->
+          <div
+            id="model-subpanel-integrations"
+            class="model-subpanel"
+            role="tabpanel"
+            aria-labelledby="subtab-btn-integrations"
+          >
+            <section id="booru-integration-card" class="card">
+              <h2>Booru 퀵 복사 · 검색 편의 · 우클릭 메뉴</h2>
+              <p class="help-text">
+                Danbooru·Gelbooru·Safebooru·Yande.re·Konachan·Rule34 포스트 화면과 검색 목록 썸네일
+                아래에 원클릭 태그 복사 버튼을 표시하고, Gelbooru 검색 화면에 등급·정렬·점수 퀵 필터
+                바를 제공합니다.
+              </p>
+              <div class="advanced-format-row">
+                <label class="toggle-chip">
+                  <input id="opt-page-quick-copy" type="checkbox" checked />
+                  <span>Booru 웹사이트 내 퀵 복사 버튼 표시</span>
+                </label>
+                <label class="toggle-chip">
+                  <input id="opt-gelbooru-search-bar" type="checkbox" checked />
+                  <span>Gelbooru 검색 퀵 필터 바 표시</span>
+                </label>
+              </div>
+              <div class="field field-inline">
+                <label for="select-context-menu-mode">이미지 우클릭 컨텍스트 메뉴</label>
+                <select id="select-context-menu-mode">
+                  <option value="quick-copy">태그 바로 복사만 표시 — 메인 메뉴 1뎁스 (추천)</option>
+                  <option value="sidepanel">사이드 패널 상세 추출만 표시 — 메인 메뉴 1뎁스</option>
+                  <option value="both">둘 다 표시 — 하위 메뉴(Booru Tag Extractor &gt;)</option>
+                </select>
+              </div>
+              <p class="help-text help-text-compact">
+                Chrome 정책상 이미지 우클릭 항목이 1개일 때만 메인 메뉴에 바로 뜨며, 2개 이상이면 하위
+                메뉴로 묶입니다.
+              </p>
+            </section>
 
-        <section id="update-card" class="card">
-          <div class="section-head">
-            <h2>8. 버전 · 업데이트</h2>
-            <span id="current-version-pill" class="pill pill-muted">v0.3.0</span>
+            <section id="update-card" class="card">
+              <div class="section-head">
+                <h2>버전 · 업데이트</h2>
+                <span id="current-version-pill" class="pill pill-muted">v0.5.0</span>
+              </div>
+              <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>
+              <p id="update-notes-line" class="help-text is-hidden"></p>
+              <p class="help-text">
+                새 버전이 나오면 확장 폴더의 <strong>업데이트.bat</strong>을 더블클릭한 뒤
+                <code>chrome://extensions</code>에서 <strong>새로고침(↻)</strong>을 눌러 주세요.
+                (<code>models/</code> 폴더의 AI 모델은 그대로 유지됩니다.)
+              </p>
+              <div class="btn-row">
+                <button id="btn-check-update" type="button" class="btn btn-primary btn-sm">
+                  업데이트 확인
+                </button>
+                <button id="btn-open-release" type="button" class="btn btn-ghost btn-sm">
+                  릴리스 페이지 열기
+                </button>
+              </div>
+            </section>
           </div>
-          <div id="update-status-line" class="preset-status">업데이트 상태를 확인 중입니다...</div>
-          <p id="update-notes-line" class="help-text is-hidden"></p>
-          <p class="help-text">
-            새 버전이 나오면 확장 폴더의 <strong>업데이트.bat</strong>을 더블클릭한 뒤
-            <code>chrome://extensions</code>에서 <strong>새로고침(↻)</strong>을 눌러 주세요.
-            (<code>models/</code> 폴더의 AI 모델은 그대로 유지됩니다.)
-          </p>
-          <div class="btn-row">
-            <button id="btn-check-update" type="button" class="btn btn-primary btn-sm">
-              업데이트 확인
-            </button>
-            <button id="btn-open-release" type="button" class="btn btn-ghost btn-sm">
-              릴리스 페이지 열기
-            </button>
-          </div>
-        </section>
+        </div>
       </section>
 
       <!-- 하단 고정 1줄 영↔한 호버 대조 바 -->

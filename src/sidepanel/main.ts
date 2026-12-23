@@ -144,6 +144,14 @@ import type {
   TagItem,
   VlmLineBreakMode,
 } from '../shared/types';
+import {
+  DEFAULT_MODEL_SUBTAB,
+  normalizeModelSubTab,
+  resolveDeeplinkCardId,
+  resolveDeeplinkSubTab,
+  type ModelDeeplinkTarget,
+  type ModelSubTabId,
+} from './model-subtabs';
 
 type ActiveTabName = 'tags' | 'scan' | 'model';
 type CompareViewMode = 'booru' | 'ai' | 'compare' | 'union';
@@ -186,6 +194,8 @@ const state = {
   /** 현재 배너가 VLM 거절 폴백 경고인지 구분해 무관한 경고를 덮어지우지 않음 */
   hasVlmRefusalBanner: false,
   activeTab: 'tags' as ActiveTabName,
+  activeModelSubTab: DEFAULT_MODEL_SUBTAB as ModelSubTabId,
+  localModelCardOpen: false,
   currentWindowId: undefined as number | undefined,
   booruResult: null as BooruExtractResult | null,
   aiRawTags: null as TagItem[] | null,
@@ -262,6 +272,22 @@ const dom = {
     scan: el<HTMLElement>('panel-scan'),
     model: el<HTMLElement>('panel-model'),
   },
+  modelSubTabs: Array.from(document.querySelectorAll<HTMLButtonElement>('.model-subtab-btn')),
+  modelSubPanels: {
+    ai: el<HTMLElement>('model-subpanel-ai'),
+    vlm: el<HTMLElement>('model-subpanel-vlm'),
+    prefs: el<HTMLElement>('model-subpanel-prefs'),
+    integrations: el<HTMLElement>('model-subpanel-integrations'),
+  },
+  modelSubtabBody: el<HTMLDivElement>('model-subtab-body'),
+  subtabDotAi: el<HTMLSpanElement>('subtab-dot-ai'),
+  subtabDotVlm: el<HTMLSpanElement>('subtab-dot-vlm'),
+  subtabDotUpdate: el<HTMLSpanElement>('subtab-dot-update'),
+  presetModelCard: el<HTMLElement>('preset-model-card'),
+  btnFoldLocalModel: el<HTMLButtonElement>('btn-fold-local-model'),
+  iconFoldLocalModel: el<HTMLSpanElement>('icon-fold-local-model'),
+  localModelCollapsedHint: el<HTMLParagraphElement>('local-model-collapsed-hint'),
+  localModelBody: el<HTMLDivElement>('local-model-body'),
 
   targetCard: el<HTMLElement>('target-card'),
   targetEmpty: el<HTMLDivElement>('target-empty'),
@@ -535,6 +561,54 @@ function switchTab(tab: ActiveTabName): void {
   syncHoverCompareVisibility();
 }
 
+function switchModelSubTab(subTab: ModelSubTabId, resetScroll = true): void {
+  state.activeModelSubTab = subTab;
+  for (const btn of dom.modelSubTabs) {
+    const active = btn.dataset.modelSubtab === subTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  (Object.keys(dom.modelSubPanels) as ModelSubTabId[]).forEach((name) => {
+    dom.modelSubPanels[name].classList.toggle('is-active', name === subTab);
+  });
+  if (resetScroll) {
+    dom.modelSubtabBody.scrollTop = 0;
+  }
+}
+
+function syncLocalModelFoldUi(): void {
+  const open = state.localModelCardOpen;
+  dom.localModelBody.classList.toggle('is-hidden', !open);
+  dom.localModelCollapsedHint.classList.toggle('is-hidden', open);
+  dom.iconFoldLocalModel.textContent = open ? '▾' : '▸';
+  dom.btnFoldLocalModel.setAttribute('aria-expanded', String(open));
+}
+
+let deeplinkFlashTimer: number | null = null;
+function openModelSettingsSection(target: ModelDeeplinkTarget): void {
+  const subTab = resolveDeeplinkSubTab(target);
+  const cardId = resolveDeeplinkCardId(target);
+  switchTab('model');
+  switchModelSubTab(subTab, false);
+
+  const cardEl = document.getElementById(cardId);
+  if (!cardEl) return;
+
+  if (target === 'model-preset' || target === 'vlm-settings') {
+    dom.modelSubtabBody.scrollTop = 0;
+  }
+  cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  const flashClass = target === 'vlm-settings' ? 'is-deeplink-flash-vlm' : 'is-deeplink-flash';
+  cardEl.classList.remove('is-deeplink-flash', 'is-deeplink-flash-vlm');
+  void cardEl.offsetWidth;
+  cardEl.classList.add(flashClass);
+  if (deeplinkFlashTimer !== null) window.clearTimeout(deeplinkFlashTimer);
+  deeplinkFlashTimer = window.setTimeout(() => {
+    cardEl.classList.remove('is-deeplink-flash', 'is-deeplink-flash-vlm');
+  }, 1300);
+}
+
 function getCurrentPreset() {
   return (
     MODEL_PRESETS.find((p) => p.id === state.settings.selectedPresetId) ??
@@ -548,6 +622,7 @@ function updateBackendBadge(): void {
     dom.backendBadge.textContent = '모델 미로드';
     dom.loadedModelPill.className = 'pill pill-muted';
     dom.loadedModelPill.textContent = '미로드';
+    dom.subtabDotAi.className = 'subtab-dot subtab-dot-ok is-hidden';
     return;
   }
   const isGpu = state.loadedModel.backend === 'webgpu';
@@ -555,6 +630,7 @@ function updateBackendBadge(): void {
   dom.backendBadge.textContent = isGpu ? 'WebGPU 준비됨' : 'WASM(CPU) 준비됨';
   dom.loadedModelPill.className = 'pill pill-ai';
   dom.loadedModelPill.textContent = `${state.loadedModel.label} · ${state.loadedModel.backend.toUpperCase()}`;
+  dom.subtabDotAi.className = `subtab-dot ${isGpu ? 'subtab-dot-ok' : 'subtab-dot-wasm'}`;
 }
 
 function renderUpdateStatus(result: UpdateCheckResult): void {
@@ -566,6 +642,7 @@ function renderUpdateStatus(result: UpdateCheckResult): void {
   if (result.status === 'update-available' && result.latestVersion) {
     dom.btnUpdateBadge.textContent = `v${result.latestVersion} 업데이트`;
     dom.btnUpdateBadge.classList.remove('is-hidden');
+    dom.subtabDotUpdate.classList.remove('is-hidden');
     dom.updateStatusLine.textContent = `새 버전 v${result.latestVersion} 출시! (현재 v${result.currentVersion}) — 업데이트.bat 실행으로 간편 갱신`;
     if (result.notes) {
       dom.updateNotesLine.textContent = `변경 사항: ${result.notes}`;
@@ -577,6 +654,7 @@ function renderUpdateStatus(result: UpdateCheckResult): void {
   }
 
   dom.btnUpdateBadge.classList.add('is-hidden');
+  dom.subtabDotUpdate.classList.add('is-hidden');
   dom.updateNotesLine.classList.add('is-hidden');
   if (result.status === 'up-to-date') {
     dom.updateStatusLine.textContent = `최신 버전을 사용 중입니다 (v${result.currentVersion}).`;
@@ -1744,8 +1822,7 @@ function syncBlacklistUi(): void {
 }
 
 function openVlmSettingsSection(): void {
-  switchTab('model');
-  dom.vlmSettingsCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  openModelSettingsSection('vlm-settings');
 }
 
 function updateVlmHttpWarning(): void {
@@ -1761,9 +1838,11 @@ function updateVlmStatusPillsAndHints(): void {
   if (configured) {
     dom.vlmConfigPill.className = 'pill pill-vlm';
     dom.vlmConfigPill.textContent = `${activeMeta.shortLabel} 준비됨`;
+    dom.subtabDotVlm.classList.remove('is-hidden');
   } else {
     dom.vlmConfigPill.className = 'pill pill-muted';
     dom.vlmConfigPill.textContent = '미설정';
+    dom.subtabDotVlm.classList.add('is-hidden');
   }
 
   const localFallback = findConfiguredLocalFallbackProvider(
@@ -2121,7 +2200,7 @@ async function ensureModelLoadedForInference(): Promise<boolean> {
     'warn',
     `AI 추론을 위해 모델(${preset.label})이 필요합니다. 아래 버튼으로 1회 다운로드하거나 로컬 .onnx 파일을 불러와 주세요.`,
   );
-  switchTab('model');
+  openModelSettingsSection('model-preset');
   return false;
 }
 
@@ -2675,12 +2754,18 @@ function loadDemoPreviewIfRequested(): boolean {
     state.vlmItemWeights.set(state.vlmResult.items[0].id, 1.2);
     state.openVlmDrawerId = state.vlmResult.items[0].id;
   }
+  if (params.has('scale')) {
+    state.settings.uiFontScale = clampUiFontScale(params.get('scale'));
+    applyTypographySettings();
+  }
   if (params.get('tab') === 'model') {
     switchTab('model');
+    switchModelSubTab(normalizeModelSubTab(params.get('sub')));
   }
 
   dom.statusSubtitle.textContent = 'Danbooru 포스트 감지됨 (데모 미리보기)';
   updateBackendBadge();
+  updateVlmStatusPillsAndHints();
   renderTargetCard();
   renderTagsAndFooter();
   return true;
@@ -2698,6 +2783,21 @@ function bindEvents(): void {
       }
     });
   }
+
+  for (const btn of dom.modelSubTabs) {
+    btn.addEventListener('click', () => {
+      const target = normalizeModelSubTab(btn.dataset.modelSubtab);
+      switchModelSubTab(target);
+      if (target === 'ai') {
+        void refreshPresetAvailability();
+      }
+    });
+  }
+
+  dom.btnFoldLocalModel.addEventListener('click', () => {
+    state.localModelCardOpen = !state.localModelCardOpen;
+    syncLocalModelFoldUi();
+  });
 
   dom.btnRefreshTab.addEventListener('click', () => {
     void inspectCurrentTab();
@@ -3522,8 +3622,7 @@ function bindEvents(): void {
   }
 
   dom.btnUpdateBadge.addEventListener('click', () => {
-    switchTab('model');
-    dom.updateCard.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    openModelSettingsSection('update');
   });
 
   dom.btnCheckUpdate.addEventListener('click', () => {
@@ -3646,6 +3745,7 @@ async function init(): Promise<void> {
   state.vlmSecrets = loadedVlmSecrets;
   syncSettingsControls();
   syncVlmSettingsUi();
+  syncLocalModelFoldUi();
   bindEvents();
   updateBackendBadge();
   dom.currentVersionPill.textContent = `v${getInstalledVersion()}`;
